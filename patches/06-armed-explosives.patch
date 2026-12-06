@@ -1,0 +1,39 @@
+diff --git a/src/item.cc b/src/item.cc
+index 1b0643a79cfc19446679291c62b61e3fb56d124a..62d797db4ef05244f13de6272c5693b6b24a41fb 100644
+--- a/src/item.cc
++++ b/src/item.cc
+@@ -3499,28 +3499,31 @@ bool explosiveSetDamage(int pid, int minDamage, int maxDamage)
+     return false;
+ }
+ 
++// An armed explosive does the damage of its unarmed item; any other pid does none.
+ bool explosiveGetDamage(int pid, int* minDamagePtr, int* maxDamagePtr)
+ {
+-    if (pid == PROTO_ID_DYNAMITE_I) {
++    if (pid == PROTO_ID_DYNAMITE_I || pid == PROTO_ID_DYNAMITE_II) {
+         *minDamagePtr = gDynamiteMinDamage;
+         *maxDamagePtr = gDynamiteMaxDamage;
+         return true;
+     }
+ 
+-    if (pid == PROTO_ID_PLASTIC_EXPLOSIVES_I) {
++    if (pid == PROTO_ID_PLASTIC_EXPLOSIVES_I || pid == PROTO_ID_PLASTIC_EXPLOSIVES_II) {
+         *minDamagePtr = gPlasticExplosiveMinDamage;
+         *maxDamagePtr = gPlasticExplosiveMaxDamage;
+         return true;
+     }
+ 
+     for (const auto& explosive : gExplosives) {
+-        if (explosive.pid == pid) {
++        if (explosive.pid == pid || explosive.activePid == pid) {
+             *minDamagePtr = explosive.minDamage;
+             *maxDamagePtr = explosive.maxDamage;
+             return true;
+         }
+     }
+ 
++    *minDamagePtr = 0;
++    *maxDamagePtr = 0;
+     return false;
+ }
+ 

@@ -31,7 +31,7 @@ Download the zip for your system from Releases and follow the `README.txt` in it
 
 ## What is in this repository
 
-- `patches/`: the mod's changes to fallout2-ce, one patch per part: build settings and the program's name (`01-build`), the mod itself in the new files `src/destruct.cc` and `src/destruct.h` (`02-destruct`), its hooks into the game's explosions, drawing, maps and saves (`03-game-hooks`), mouse and trackpad input and finding the game folder (`04-input-and-platform`), and the hidden test runs (`05-test-runs`).
+- `patches/`: the mod's changes to fallout2-ce, one patch per part: build settings and the program's name (`01-build`), the mod itself in the new files `src/destruct.cc` and `src/destruct.h` (`02-destruct`), its hooks into the game's explosions, drawing, maps and saves (`03-game-hooks`), mouse and trackpad input and finding the game folder (`04-input-and-platform`), the hidden test runs (`05-test-runs`), and the damage of dynamite and plastic explosives with their timer set, which fallout2-ce leaves out (`06-armed-explosives`).
 - `build.sh`: on the first run clones fallout2-ce into `build/engine/` at upstream commit `e97087b` of https://github.com/alexbatalov/fallout2-ce and applies `patches/`. Then it builds the program.
 - `tools/update-patches.sh`: writes engine changes back into `patches/`.
 - `cmake/mingw-w64-x86_64.cmake`: CMake toolchain for the Windows build.
@@ -63,7 +63,7 @@ To play the build, put the unpacked Windows version of Fallout 2 (the folder wit
 
 ## Changing the engine
 
-`build/engine/` is a plain git clone of fallout2-ce and is not part of this repository; `git -C build/engine status` lists the files the mod changes and adds, and `git -C build/engine diff HEAD` shows the changes. Edit the code there, then run `tools/update-patches.sh` to write the changes back into `patches/`. `build.sh` warns when `build/engine/` has changes that are not in `patches/` yet. If a changed file is in none of the five patches, `update-patches.sh` stops; add it to `PARTS` in the script.
+`build/engine/` is a plain git clone of fallout2-ce and is not part of this repository; `git -C build/engine status` lists the files the mod changes and adds, and `git -C build/engine diff HEAD` shows the changes. Edit the code there, then run `tools/update-patches.sh` to write the changes back into `patches/`. `build.sh` warns when `build/engine/` has changes that are not in `patches/` yet. If a changed file is in none of the six patches, `update-patches.sh` stops; add it to `PARTS` in the script.
 
 To move to a newer fallout2-ce: run `tools/update-patches.sh`, move `build/engine/` away, set `F2CE_REV` in `build.sh` to the new upstream commit and run `build.sh`. Patches that do not apply cleanly leave conflict markers in `build/engine/`; fix them, run `tools/update-patches.sh` and build again.
 

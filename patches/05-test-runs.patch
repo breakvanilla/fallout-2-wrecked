@@ -1,5 +1,5 @@
 diff --git a/src/main.cc b/src/main.cc
-index ee67a0a437476a82e4a9b4483aef5607a8437e3d..25c5b702f3a1639a284a68046574c85f62487886 100644
+index ee67a0a437476a82e4a9b4483aef5607a8437e3d..1baab6c70f614e89bfe4a8a8831eb5fc5f4f0a55 100644
 --- a/src/main.cc
 +++ b/src/main.cc
 @@ -3,21 +3,33 @@
@@ -100,7 +100,7 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..25c5b702f3a1639a284a68046574c85f
      if (!autorunMutexCreate()) {
          return 1;
      }
-@@ -81,6 +135,439 @@ int falloutMain(int argc, char** argv)
+@@ -81,6 +135,446 @@ int falloutMain(int argc, char** argv)
          return 1;
      }
  
@@ -373,16 +373,23 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..25c5b702f3a1639a284a68046574c85f
 +                    fprintf(stderr, "destruct: meteor %d at %d\n", index, tile);
 +                } else if (armPid != 0) {
 +                    Object* explosive;
-+                    if (objectCreateWithPid(&explosive, armPid) == 0) {
-+                        explosiveActivate(&(explosive->pid));
++                    if (objectCreateWithPid(&explosive, armPid) != 0) {
++                        fprintf(stderr, "destruct: armed %d: no item with pid %d\n", index, armPid);
++                    } else if (!explosiveActivate(&(explosive->pid))) {
++                        fprintf(stderr, "destruct: armed %d: pid %d is not an explosive\n", index, armPid);
++                        objectDestroy(explosive, nullptr);
++                    } else {
++                        int armedPid = explosive->pid;
 +                        int minDamage = 0;
 +                        int maxDamage = 0;
-+                        explosiveGetDamage(explosive->pid, &minDamage, &maxDamage);
-+                        fprintf(stderr, "destruct: armed %d %d as %d at %d, damage %d-%d\n", index, armPid, explosive->pid, tile, minDamage, maxDamage);
++                        explosiveGetDamage(armedPid, &minDamage, &maxDamage);
 +                        Rect rect;
 +                        objectSetLocation(explosive, tile, gElevation, &rect);
 +                        queueAddEvent(0, explosive, nullptr, EVENT_TYPE_EXPLOSION);
 +                        queueProcessEvents();
++                        // The game puts it back in the queue while another explosion plays.
++                        bool wentOff = !queueHasEvent(explosive, EVENT_TYPE_EXPLOSION);
++                        fprintf(stderr, "destruct: armed %d %d as %d at %d, item damage %d-%d, went off %d\n", index, armPid, armedPid, tile, minDamage, maxDamage, wentOff ? 1 : 0);
 +                    }
 +                } else {
 +                    fprintf(stderr, "destruct: explosion %d at %d: %d\n", index, tile, actionExplode(tile, gElevation, damage / 2, damage, nullptr, true));

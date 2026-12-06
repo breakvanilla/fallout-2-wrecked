@@ -101,7 +101,7 @@ MAP=modmain.map wrecked/test_run.sh m1 DESTRUCT_TEST=23938,22133,21936 DESTRUCT_
 MAP=modmain.map wrecked/test_run.sh g1 DESTRUCT_TEST= DESTRUCT_TEST_THROW=25
 ```
 
-Dynamite with its timer set, by the wall of the Modoc General Store. `DESTRUCT_TEST_ARM` sets off that item, armed, through the game's own explosion event, and the log shows its damage (51 is dynamite, 85 plastic explosives):
+Dynamite with its timer set, by the wall of the Modoc General Store. `DESTRUCT_TEST_ARM` sets off that item, armed, through the game's own explosion event, and the log shows the item's damage and whether it went off (51 is dynamite, 85 plastic explosives):
 
 ```sh
 MAP=modmain.map wrecked/test_run.sh dyn1 DESTRUCT_TEST=22140 DESTRUCT_TEST_ARM=51

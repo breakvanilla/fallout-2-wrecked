@@ -31,7 +31,7 @@ Download the zip for your system from Releases and follow the `README.txt` in it
 
 ## What is in this repository
 
-- `patches/`: the mod's changes to fallout2-ce, one patch per part: build settings and the program's name (`01-build`), the mod itself in the new files `src/destruct.cc` and `src/destruct.h` (`02-destruct`), its hooks into the game's explosions, drawing, maps and saves (`03-game-hooks`), mouse and trackpad input and finding the game folder (`04-input-and-platform`), the hidden test runs (`05-test-runs`), and the damage of dynamite and plastic explosives with their timer set, which fallout2-ce leaves out (`06-armed-explosives`).
+- `patches/`: the mod's changes to fallout2-ce, one patch per part: build settings and the program's name (`01-build`), the mod itself in the new files `src/destruct.cc` and `src/destruct.h` (`02-destruct`), its hooks into the game's explosions, drawing, maps and saves, with more sounds playing at once, a bigger art cache and a faster cache lookup (`03-game-hooks`), mouse and trackpad input and finding the game folder (`04-input-and-platform`), the hidden test runs (`05-test-runs`), and the damage of dynamite and plastic explosives with their timer set, which fallout2-ce leaves out (`06-armed-explosives`).
 - `build.sh`: on the first run clones fallout2-ce into `build/engine/` at upstream commit `e97087b` of https://github.com/alexbatalov/fallout2-ce and applies `patches/`. Then it builds the program.
 - `tools/update-patches.sh`: writes engine changes back into `patches/`.
 - `cmake/mingw-w64-x86_64.cmake`: CMake toolchain for the Windows build.
@@ -122,6 +122,9 @@ WRECKED_TEST_SLOT=3 wrecked/test_run.sh aim1 DESTRUCT_TEST_AIM=150,280
 ```
 
 - `DESTRUCT_WEAR=1 DESTRUCT_ADD_ITEMS=14:60 DESTRUCT_RESAVE=Name`, with `WRECKED_TEST_SLOT`, puts on leather armor, adds 60 explosive rockets and saves the slot again as Name. With it, `DESTRUCT_STRENGTH=10`, `DESTRUCT_LEVEL=12` and `DESTRUCT_HP=500` raise the player's Strength, level and hit points, and `DESTRUCT_WIELD=13:14` loads a rocket launcher from the inventory's rockets and puts it in the right hand. `DESTRUCT_LIST=1` also prints the player's level, hit points, Strength, carried weight and inventory; `DESTRUCT_TEST_THROW` throws the player's own item when the inventory has one.
+- `DESTRUCT_TEST_GAP=N` gives each `DESTRUCT_TEST` explosion N frames before the next one (default 150; fewer let them overlap), and `DESTRUCT_TEST_METEORS=1` drops meteors on those tiles instead.
+- `DESTRUCT_TEST_CLICK=1` makes `DESTRUCT_TEST_THROW` attack as the player's click on the target does, so combat starts as in play and ends at the player's turn; with it, `DESTRUCT_TEST_SHOTS=N` attacks N times, reloading from `DESTRUCT_TEST_AMMO` when the weapon is empty.
+- `DESTRUCT_TEST_VISIT=map` first takes the player to that map and back, as through exit grids, so the test runs on the map as restored from its saved state. `DESTRUCT_TEST_METEOR=critter` drops the meteor on the nearest living critter.
 - `ARCH=x86_64` runs the Intel half of the test build under Rosetta; `BUILD=` runs another build folder in the work folder.
 
 ## Licence

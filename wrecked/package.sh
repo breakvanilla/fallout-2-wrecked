@@ -1,12 +1,14 @@
 #!/bin/zsh
-# Makes the player zips in local/dist/ from the release builds in
-# local/build-universal and local/build-windows (./build.sh).
+# Makes the player zips in dist/ from the release builds in build-universal
+# and build-windows (./build.sh), all in the work folder WRECKED_WORK_DIR
+# (default build/ in the repo).
 set -e
 REPO="${0:A:h:h}"
-DIST="$REPO/local/dist"
-APP="$REPO/local/build-universal/Wrecked Fallout 2.app"
-EXE="$REPO/local/build-windows/Wrecked Fallout 2.exe"
-DEPS="$REPO/local/build-universal/_deps"
+WORK="${${WRECKED_WORK_DIR:-$REPO/build}:A}"
+DIST="$WORK/dist"
+APP="$WORK/build-universal/Wrecked Fallout 2.app"
+EXE="$WORK/build-windows/Wrecked Fallout 2.exe"
+DEPS="$WORK/build-universal/_deps"
 MINGW_COPYING="${MINGW_COPYING:-$(brew --prefix mingw-w64)/COPYING}"
 for binary in "$APP/Contents/MacOS/Wrecked Fallout 2" "$EXE"; do
   if strings -a "$binary" | grep -q -E 'WRECKED_TEST|DESTRUCT_TEST'; then

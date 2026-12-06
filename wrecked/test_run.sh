@@ -1,5 +1,6 @@
 #!/bin/zsh
-# usage: [MAP=x.map] [BUILD=local/build-test] [ARCH=x86_64] test_run.sh NAME [VAR=value...]
+# usage: [MAP=x.map] [BUILD=build-test] [ARCH=x86_64] test_run.sh NAME [VAR=value...]
+# BUILD is a build folder in the work folder WRECKED_WORK_DIR (default build/ in the repo).
 # Output in $WRECKED_TEST_DIR/destruct-NAME/ (default ~/Library/Caches/wrecked-fallout-2);
 # runs in the test copy from test_game.sh, never in the game you play.
 # /tmp/game-display.lock keeps test runs apart from each other and from a game on screen; gives up after 10 minutes.
@@ -17,7 +18,7 @@ REPO="${0:A:h:h}"
 TESTS="${WRECKED_TEST_DIR:-$HOME/Library/Caches/wrecked-fallout-2}"
 [ -d "$TESTS/game" ] || "$REPO/wrecked/test_game.sh" > /dev/null
 APP="$TESTS/game/Wrecked Test.app"
-command rm -rf "$APP"; cp -R "$REPO/${BUILD:-local/build-test}/Wrecked Fallout 2.app" "$APP"
+command rm -rf "$APP"; cp -R "${WRECKED_WORK_DIR:-$REPO/build}/${BUILD:-build-test}/Wrecked Fallout 2.app" "$APP"
 OUT="$TESTS/destruct-$1"; command rm -rf $OUT; mkdir -p $OUT
 cd "$TESTS"
 shift

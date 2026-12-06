@@ -32,7 +32,7 @@ Download the zip for your system from Releases and follow the `README.txt` in it
 ## What is in this repository
 
 - `patches/`: the mod's changes to fallout2-ce, one patch per part: build settings and the program's name (`01-build`), the mod itself in the new files `src/destruct.cc` and `src/destruct.h` (`02-destruct`), its hooks into the game's explosions, drawing, maps and saves (`03-game-hooks`), mouse and trackpad input and finding the game folder (`04-input-and-platform`), and the hidden test runs (`05-test-runs`).
-- `build.sh`: on the first run clones fallout2-ce into `local/engine/` at upstream commit `e97087b` of https://github.com/alexbatalov/fallout2-ce and applies `patches/`. Then it builds the program.
+- `build.sh`: on the first run clones fallout2-ce into `build/engine/` at upstream commit `e97087b` of https://github.com/alexbatalov/fallout2-ce and applies `patches/`. Then it builds the program.
 - `tools/update-patches.sh`: writes engine changes back into `patches/`.
 - `cmake/mingw-w64-x86_64.cmake`: CMake toolchain for the Windows build.
 - `wrecked/wrecked-fallout-2/`: what the game reads, `sprites.dat` (debris art) and `wrecked.ini` (settings, each explained in the file).
@@ -47,23 +47,25 @@ Download the zip for your system from Releases and follow the `README.txt` in it
 
 The engine builds with CMake, as fallout2-ce does; SDL2, zlib and fpattern are downloaded and built with it. The Windows build cross-compiles on a Mac with `brew install cmake mingw-w64`.
 
+The scripts keep the engine clone, the builds, the zips and the game in the work folder `build/`, which git ignores; `WRECKED_WORK_DIR` points them to another folder.
+
 ```sh
-# Mac (Apple Silicon and Intel) in local/build-universal, Windows in local/build-windows
+# Mac (Apple Silicon and Intel) in build/build-universal, Windows in build/build-windows
 ./build.sh
 
-# The two zips, in local/dist/
+# The two zips, in build/dist/
 wrecked/package.sh
 ```
 
 `./build.sh mac` or `./build.sh windows` builds only one of them; arguments starting with `-D` go to CMake. The Windows exe needs only Windows' own DLLs. `package.sh` refuses test builds.
 
-To play the build, put the unpacked Windows version of Fallout 2 (the folder with `master.dat`, for example from `innoextract` of the GOG installer) in `local/game/`. Git ignores `local/`, so no game file can be pushed; `FALLOUT2_GAME` points the scripts to another game folder. `wrecked/install.sh` copies the Mac build there and links `wrecked/wrecked-fallout-2/` into it, so a new `sprites.dat` is live at the next start. Start `local/game/Wrecked Fallout 2.app` to play.
+To play the build, put the unpacked Windows version of Fallout 2 (the folder with `master.dat`, for example from `innoextract` of the GOG installer) in `build/game/`. Git ignores `build/`, so no game file can be pushed; `FALLOUT2_GAME` points the scripts to another game folder. `wrecked/install.sh` copies the Mac build there and links `wrecked/wrecked-fallout-2/` into it, so a new `sprites.dat` is live at the next start. Start `build/game/Wrecked Fallout 2.app` to play.
 
 ## Changing the engine
 
-`local/engine/` is a plain git clone of fallout2-ce and is not part of this repository; `git -C local/engine status` lists the files the mod changes and adds, and `git -C local/engine diff HEAD` shows the changes. Edit the code there, then run `tools/update-patches.sh` to write the changes back into `patches/`. `build.sh` warns when `local/engine/` has changes that are not in `patches/` yet. If a changed file is in none of the five patches, `update-patches.sh` stops; add it to `PARTS` in the script.
+`build/engine/` is a plain git clone of fallout2-ce and is not part of this repository; `git -C build/engine status` lists the files the mod changes and adds, and `git -C build/engine diff HEAD` shows the changes. Edit the code there, then run `tools/update-patches.sh` to write the changes back into `patches/`. `build.sh` warns when `build/engine/` has changes that are not in `patches/` yet. If a changed file is in none of the five patches, `update-patches.sh` stops; add it to `PARTS` in the script.
 
-To move to a newer fallout2-ce: run `tools/update-patches.sh`, move `local/engine/` away, set `F2CE_REV` in `build.sh` to the new upstream commit and run `build.sh`. Patches that do not apply cleanly leave conflict markers in `local/engine/`; fix them, run `tools/update-patches.sh` and build again.
+To move to a newer fallout2-ce: run `tools/update-patches.sh`, move `build/engine/` away, set `F2CE_REV` in `build.sh` to the new upstream commit and run `build.sh`. Patches that do not apply cleanly leave conflict markers in `build/engine/`; fix them, run `tools/update-patches.sh` and build again.
 
 ## How the mod works
 
@@ -88,9 +90,9 @@ cd wrecked
 
 ## Test runs
 
-`./build.sh test` makes the test build in `local/build-test`. `wrecked/test_run.sh NAME [VAR=value ...]` runs it hidden, without touching the mouse, on `MAP` (default `artemple.map`), and exits. Mac only.
+`./build.sh test` makes the test build in `build/build-test`. `wrecked/test_run.sh NAME [VAR=value ...]` runs it hidden, without touching the mouse, on `MAP` (default `artemple.map`), and exits. Mac only.
 
-Test runs use a copy of `local/game/` with its own saves and settings, in `~/Library/Caches/wrecked-fallout-2/game` (`WRECKED_TEST_DIR` moves it); `wrecked/test_game.sh` resets it. Frames as PNG and `log.txt` go to `destruct-NAME/` next to the copy.
+Test runs use a copy of `build/game/` with its own saves and settings, in `~/Library/Caches/wrecked-fallout-2/game` (`WRECKED_TEST_DIR` moves it); `wrecked/test_game.sh` resets it. Frames as PNG and `log.txt` go to `destruct-NAME/` next to the copy.
 
 Three explosions in Modoc, a save and a load, then a frag grenade at the nearest critter:
 
@@ -114,7 +116,7 @@ WRECKED_TEST_SLOT=3 wrecked/test_run.sh aim1 DESTRUCT_TEST_AIM=150,280
 ```
 
 - `DESTRUCT_WEAR=1 DESTRUCT_ADD_ITEMS=14:60 DESTRUCT_RESAVE=Name`, with `WRECKED_TEST_SLOT`, puts on leather armor, adds 60 explosive rockets and saves the slot again as Name. With it, `DESTRUCT_STRENGTH=10`, `DESTRUCT_LEVEL=12` and `DESTRUCT_HP=500` raise the player's Strength, level and hit points, and `DESTRUCT_WIELD=13:14` loads a rocket launcher from the inventory's rockets and puts it in the right hand. `DESTRUCT_LIST=1` also prints the player's level, hit points, Strength, carried weight and inventory; `DESTRUCT_TEST_THROW` throws the player's own item when the inventory has one.
-- `ARCH=x86_64` runs the Intel half of the test build under Rosetta; `BUILD=` runs another build folder.
+- `ARCH=x86_64` runs the Intel half of the test build under Rosetta; `BUILD=` runs another build folder in the work folder.
 
 ## Licence
 

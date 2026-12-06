@@ -1,5 +1,5 @@
 diff --git a/src/main.cc b/src/main.cc
-index ee67a0a437476a82e4a9b4483aef5607a8437e3d..4d35b0c4818f03dc08ce177d334dc87e78b542b4 100644
+index ee67a0a437476a82e4a9b4483aef5607a8437e3d..25c5b702f3a1639a284a68046574c85f62487886 100644
 --- a/src/main.cc
 +++ b/src/main.cc
 @@ -3,21 +3,33 @@
@@ -374,11 +374,11 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..4d35b0c4818f03dc08ce177d334dc87e
 +                } else if (armPid != 0) {
 +                    Object* explosive;
 +                    if (objectCreateWithPid(&explosive, armPid) == 0) {
-+                        bool armed = explosiveActivate(&(explosive->pid));
++                        explosiveActivate(&(explosive->pid));
 +                        int minDamage = 0;
 +                        int maxDamage = 0;
 +                        explosiveGetDamage(explosive->pid, &minDamage, &maxDamage);
-+                        fprintf(stderr, "destruct: armed %d %d as %d at %d, damage %d-%d\n", index, armPid, armed ? explosive->pid : -1, tile, minDamage, maxDamage);
++                        fprintf(stderr, "destruct: armed %d %d as %d at %d, damage %d-%d\n", index, armPid, explosive->pid, tile, minDamage, maxDamage);
 +                        Rect rect;
 +                        objectSetLocation(explosive, tile, gElevation, &rect);
 +                        queueAddEvent(0, explosive, nullptr, EVENT_TYPE_EXPLOSION);

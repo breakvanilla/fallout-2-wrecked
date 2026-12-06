@@ -19,6 +19,7 @@ The beam and the meteor are the game's own explosions: they throw people back an
 <tr><td><img src="docs/01-meteors-smash-wooden-shacks.gif" width="100%" alt="Meteors smash wooden shacks"><br>Meteors smash wooden shacks</td><td><img src="docs/05-beam-and-meteor-break-roof-from-above.gif" width="100%" alt="Roofs break from above"><br>Roofs break from above</td></tr>
 <tr><td><img src="docs/06-meteor-blows-apart-house-in-woods.gif" width="100%" alt="A house in the woods blown apart"><br>A house in the woods blown apart</td><td><img src="docs/03-beam-hits-wooden-house.gif" width="100%" alt="The beam burns a wooden house"><br>The beam burns a wooden house</td></tr>
 <tr><td><img src="docs/04-beam-hits-brahmin-pen.gif" width="100%" alt="The beam hits the brahmin pen"><br>The beam hits the brahmin pen</td><td><img src="docs/07-meteors-hit-geckos-in-wasteland.gif" width="100%" alt="Meteors vs geckos"><br>Meteors vs geckos</td></tr>
+<tr><td><img src="docs/08-rocket-blows-hole-in-brick-wall.gif" width="100%" alt="A rocket blows a hole in a brick wall"><br>A rocket blows a hole in a brick wall</td><td><img src="docs/09-dynamite-blows-open-store-wall.gif" width="100%" alt="Dynamite blows open a metal wall"><br>Dynamite blows open a metal wall</td></tr>
 </table>
 
 Gameplay video with the mod, no commentary: [Klamath](https://youtu.be/dT1YmInorLg).

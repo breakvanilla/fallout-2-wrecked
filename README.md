@@ -101,6 +101,12 @@ MAP=modmain.map wrecked/test_run.sh m1 DESTRUCT_TEST=23938,22133,21936 DESTRUCT_
 MAP=modmain.map wrecked/test_run.sh g1 DESTRUCT_TEST= DESTRUCT_TEST_THROW=25
 ```
 
+Dynamite with its timer set, by the wall of the Modoc General Store. `DESTRUCT_TEST_ARM` sets off that item, armed, through the game's own explosion event, and the log shows its damage (51 is dynamite, 85 plastic explosives):
+
+```sh
+MAP=modmain.map wrecked/test_run.sh dyn1 DESTRUCT_TEST=22140 DESTRUCT_TEST_ARM=51
+```
+
 `WRECKED_TEST_SLOT` starts the test from a save of the test copy. It and `DESTRUCT_TEST_SAVE` count from 0, so 10 is the game's slot 11. `DESTRUCT_MAKE_SAVES="2=modmain.map=Modoc;3=klatrap.map=Klamath"` makes saves: it gives the player explosives, goes to each map and saves to that slot, counted from 1 as in the game. A rocket at the nearest critter, in leather armor (the tribal outfit has no art for holding a rocket launcher):
 
 ```sh

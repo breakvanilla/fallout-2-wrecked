@@ -1,5 +1,5 @@
 diff --git a/src/main.cc b/src/main.cc
-index ee67a0a437476a82e4a9b4483aef5607a8437e3d..b75f7bdac7118449d33e96b68c9fe429dca7e21f 100644
+index ee67a0a437476a82e4a9b4483aef5607a8437e3d..4d35b0c4818f03dc08ce177d334dc87e78b542b4 100644
 --- a/src/main.cc
 +++ b/src/main.cc
 @@ -3,21 +3,33 @@
@@ -36,7 +36,13 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..b75f7bdac7118449d33e96b68c9fe429
  #include "kb.h"
  #include "loadsave.h"
  #include "mainmenu.h"
-@@ -33,6 +45,7 @@
+@@ -28,11 +40,13 @@
+ #include "platform_compat.h"
+ #include "preferences.h"
+ #include "proto.h"
++#include "queue.h"
+ #include "random.h"
+ #include "scripts.h"
  #include "settings.h"
  #include "sfall_config.h"
  #include "sfall_global_scripts.h"
@@ -44,7 +50,7 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..b75f7bdac7118449d33e96b68c9fe429
  #include "svga.h"
  #include "text_font.h"
  #include "window.h"
-@@ -70,9 +83,49 @@ static bool _main_show_death_scene = false;
+@@ -70,9 +84,49 @@ static bool _main_show_death_scene = false;
  // 0x614838
  static bool _main_death_voiceover_done;
  
@@ -94,7 +100,7 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..b75f7bdac7118449d33e96b68c9fe429
      if (!autorunMutexCreate()) {
          return 1;
      }
-@@ -81,6 +134,423 @@ int falloutMain(int argc, char** argv)
+@@ -81,6 +135,439 @@ int falloutMain(int argc, char** argv)
          return 1;
      }
  
@@ -352,9 +358,12 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..b75f7bdac7118449d33e96b68c9fe429
 +            const char* out = getenv("DESTRUCT_TEST_OUT");
 +            int damage = getenv("DESTRUCT_TEST_DAMAGE") != nullptr ? atoi(getenv("DESTRUCT_TEST_DAMAGE")) : 60;
 +            // Frames after each explosion, fewer let them overlap;
-+            // DESTRUCT_TEST_METEORS=1 drops meteors instead.
++            // DESTRUCT_TEST_METEORS=1 drops meteors instead, and
++            // DESTRUCT_TEST_ARM=pid sets off that explosive, armed as with its
++            // timer, through the game's explosion event.
 +            int gap = getenv("DESTRUCT_TEST_GAP") != nullptr ? atoi(getenv("DESTRUCT_TEST_GAP")) : 150;
 +            bool meteors = getenv("DESTRUCT_TEST_METEORS") != nullptr;
++            int armPid = getenv("DESTRUCT_TEST_ARM") != nullptr ? atoi(getenv("DESTRUCT_TEST_ARM")) : 0;
 +            int index = 0;
 +            for (const char* item = destructTest; item != nullptr && *item != '\0'; item = strchr(item, ',') != nullptr ? strchr(item, ',') + 1 : nullptr) {
 +                int tile = (item[0] == '+' || item[0] == '-' ? gDude->tile : 0) + atoi(item);
@@ -362,6 +371,19 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..b75f7bdac7118449d33e96b68c9fe429
 +                if (meteors) {
 +                    destructMeteorAt(tile, gElevation);
 +                    fprintf(stderr, "destruct: meteor %d at %d\n", index, tile);
++                } else if (armPid != 0) {
++                    Object* explosive;
++                    if (objectCreateWithPid(&explosive, armPid) == 0) {
++                        bool armed = explosiveActivate(&(explosive->pid));
++                        int minDamage = 0;
++                        int maxDamage = 0;
++                        explosiveGetDamage(explosive->pid, &minDamage, &maxDamage);
++                        fprintf(stderr, "destruct: armed %d %d as %d at %d, damage %d-%d\n", index, armPid, armed ? explosive->pid : -1, tile, minDamage, maxDamage);
++                        Rect rect;
++                        objectSetLocation(explosive, tile, gElevation, &rect);
++                        queueAddEvent(0, explosive, nullptr, EVENT_TYPE_EXPLOSION);
++                        queueProcessEvents();
++                    }
 +                } else {
 +                    fprintf(stderr, "destruct: explosion %d at %d: %d\n", index, tile, actionExplode(tile, gElevation, damage / 2, damage, nullptr, true));
 +                }

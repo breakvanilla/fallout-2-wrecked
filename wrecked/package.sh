@@ -1,7 +1,5 @@
 #!/bin/zsh
-# Makes the player zips in dist/ from the release builds in build-universal
-# and build-windows (./build.sh), all in the work folder WRECKED_WORK_DIR
-# (default build/ in the repo).
+# Makes the player zips in dist/ from the release builds in build-universal and build-windows (./build.sh), all in the work folder WRECKED_WORK_DIR (default build/ in the repo).
 set -e
 REPO="${0:A:h:h}"
 WORK="${${WRECKED_WORK_DIR:-$REPO/build}:A}"

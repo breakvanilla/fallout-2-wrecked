@@ -1,8 +1,6 @@
 #!/bin/zsh
 # Puts a Mac build and a link to wrecked-fallout-2/ into the local game folder.
-# WRECKED_WORK_DIR: work folder (default build/ in the repo); BUILD: build
-# folder in it (default build-universal); FALLOUT2_GAME: game folder (default
-# game/ in the work folder).
+# WRECKED_WORK_DIR: work folder (default build/ in the repo); BUILD: build folder in it (default build-universal); FALLOUT2_GAME: game folder (default game/ in the work folder).
 set -e
 REPO="${0:A:h:h}"
 WORK="${${WRECKED_WORK_DIR:-$REPO/build}:A}"

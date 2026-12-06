@@ -47,7 +47,7 @@ Download the zip for your system from Releases and follow the `README.txt` in it
 
 The engine builds with CMake, as fallout2-ce does; SDL2, zlib and fpattern are downloaded and built with it. The Windows build cross-compiles on a Mac with `brew install cmake mingw-w64`.
 
-The scripts keep the engine clone, the builds, the zips and the game in the work folder `build/`, which git ignores; `WRECKED_WORK_DIR` points them to another folder.
+The scripts keep the engine clone, the builds, the zips and the game in the work folder `build/`, which git ignores; `WRECKED_WORK_DIR` points them to a folder outside the repo.
 
 ```sh
 # Mac (Apple Silicon and Intel) in build/build-universal, Windows in build/build-windows

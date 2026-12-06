@@ -1,9 +1,7 @@
 #!/bin/zsh
 # Makes the test copy of the game: links to the game's files, with its own
 # data/ (saves, map state) and settings. Run again to reset it.
-# FALLOUT2_GAME: game folder (default game/ in the work folder WRECKED_WORK_DIR,
-# itself build/ in the repo by default); WRECKED_TEST_DIR: where test runs go
-# (default ~/Library/Caches/wrecked-fallout-2).
+# FALLOUT2_GAME: game folder (default game/ in the work folder WRECKED_WORK_DIR, itself build/ in the repo by default); WRECKED_TEST_DIR: where test runs go (default ~/Library/Caches/wrecked-fallout-2).
 set -e
 REPO="${0:A:h:h}"
 GAME="${FALLOUT2_GAME:-${WRECKED_WORK_DIR:-$REPO/build}/game}"

@@ -1,10 +1,8 @@
 #!/bin/sh
 # Builds the mod. usage: ./build.sh [mac] [windows] [test] [-DNAME=value ...]
-# mac: build-universal (Apple Silicon and Intel); windows: build-windows (cross-compiled with
-# mingw-w64); test: build-test (the hidden test run hooks). No target means mac and windows.
+# mac: build-universal (Apple Silicon and Intel); windows: build-windows (cross-compiled with mingw-w64); test: build-test (the hidden test run hooks). No target means mac and windows.
 # Arguments starting with -D go to CMake. JOBS sets the parallel jobs (default 8).
-# WRECKED_WORK_DIR: the work folder for the engine clone, the builds, the zips and the game
-# (default build/ in the repo).
+# WRECKED_WORK_DIR: the work folder for the engine clone, the builds, the zips and the game (default build/ in the repo).
 set -eu
 
 MOD_SRC="$(cd "$(dirname "$0")" && pwd)"

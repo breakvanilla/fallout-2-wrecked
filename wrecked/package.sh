@@ -8,6 +8,7 @@ APP="$WORK/build-universal/Wrecked Fallout 2.app"
 EXE="$WORK/build-windows/Wrecked Fallout 2.exe"
 DEPS="$WORK/build-universal/_deps"
 MINGW_COPYING="${MINGW_COPYING:-$(brew --prefix mingw-w64)/COPYING}"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 for binary in "$APP/Contents/MacOS/Wrecked Fallout 2" "$EXE"; do
   if strings -a "$binary" | grep -q -E 'WRECKED_TEST|DESTRUCT_TEST'; then
     echo "test build, not packaged: $binary"
@@ -36,7 +37,7 @@ codesign --force --deep --sign - "$DIST/stage-mac/Wrecked Fallout 2.app"
 x86_64-w64-mingw32-strip -o "$DIST/stage-windows/Wrecked Fallout 2.exe" "$EXE"
 # Windows readers want CRLF line ends.
 (cd "$DIST/stage-windows" && perl -pi -e 's/\r?\n/\r\n/' README.txt LICENSE-fallout2-ce.md wrecked-fallout-2/wrecked.ini wrecked-fallout-2/LICENSES/*.txt)
-(cd "$DIST/stage-mac" && ditto -c -k --norsrc . "$DIST/wrecked-fallout-2-mac.zip")
-(cd "$DIST/stage-windows" && zip -qr -X "$DIST/wrecked-fallout-2-windows.zip" .)
+(cd "$DIST/stage-mac" && ditto -c -k --norsrc . "$DIST/wrecked-fallout-2-$VERSION-mac.zip")
+(cd "$DIST/stage-windows" && zip -qr -X "$DIST/wrecked-fallout-2-$VERSION-windows.zip" .)
 command rm -rf "$DIST/stage-mac" "$DIST/stage-windows"
 ls -la "$DIST"

@@ -1,6 +1,5 @@
 # work folders (build/ is the default of build.sh): upstream fallout2-ce with patches/ applied (engine/), the local Fallout 2 install (game/, game files must never be pushed), builds and release zips
 /build/
-/local/
 
 # Blender renders and the Python environment
 /wrecked/work/

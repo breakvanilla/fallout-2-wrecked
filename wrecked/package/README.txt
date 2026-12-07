@@ -1,5 +1,5 @@
 WRECKED FALLOUT 2
-by breakVanilla (https://breakvanilla.com, https://github.com/breakvanilla, youtube.com/@BreakVanilla)
+by breakVanilla (https://breakvanilla.com/mods/wrecked-fallout-2/, youtube.com/@BreakVanilla)
 
 Explosions in Fallout 2 break things. Grenades, rockets and dynamite blow holes in walls, knock down scenery and break through roofs. Debris flies in each wall's own material: stone, wood, metal, glass or cloth. Whatever a blast leaves hanging in the air comes down. Craters, scorch marks and rubble stay on the ground, and the damage is kept in your saves.
 

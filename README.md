@@ -24,7 +24,7 @@ The beam and the meteor are the game's own explosions: they throw people back an
 
 Gameplay video with the mod, no commentary: [Klamath](https://youtu.be/dT1YmInorLg).
 
-Website: [breakvanilla.com](https://breakvanilla.com/). Videos: [youtube.com/@BreakVanilla](https://www.youtube.com/@BreakVanilla).
+Website: [breakvanilla.com/mods/wrecked-fallout-2](https://breakvanilla.com/mods/wrecked-fallout-2/). Videos: [youtube.com/@BreakVanilla](https://www.youtube.com/@BreakVanilla).
 
 ## Install
 

@@ -3,7 +3,7 @@
 # With --check, only reports whether patches/ is out of date (exit 1).
 set -eu
 
-MOD_SRC="$(cd "$(dirname "$0")/.." && pwd)"
+MOD_SRC="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 ENGINE="${WRECKED_WORK_DIR:-$MOD_SRC/build}/engine"
 REV="$(sed -n 's/^F2CE_REV=//p' "$MOD_SRC/build.sh")"
 TMP="$(mktemp -d /tmp/wrecked-f2-patches.XXXXXX)"

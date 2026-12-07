@@ -5,10 +5,10 @@
 # WRECKED_WORK_DIR: the work folder for the engine clone, the builds, the zips and the game (default build/ in the repo).
 set -eu
 
-MOD_SRC="$(cd "$(dirname "$0")" && pwd)"
+MOD_SRC="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 WORK="${WRECKED_WORK_DIR:-$MOD_SRC/build}"
 mkdir -p "$WORK"
-WORK="$(cd "$WORK" && pwd)"
+WORK="$(CDPATH='' cd -- "$WORK" && pwd)"
 ENGINE="$WORK/engine"
 F2CE_REV=e97087b9582f37075db347a89898887320753f8b
 

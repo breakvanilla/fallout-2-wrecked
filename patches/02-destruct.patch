@@ -1,9 +1,9 @@
 diff --git a/src/destruct.cc b/src/destruct.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..79e899a6071f56464f12efd7a49f708b696681c2
+index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fcedeb3398b
 --- /dev/null
 +++ b/src/destruct.cc
-@@ -0,0 +1,4417 @@
+@@ -0,0 +1,4434 @@
 +#include "destruct.h"
 +
 +#include <math.h>
@@ -1205,6 +1205,39 @@ index 0000000000000000000000000000000000000000..79e899a6071f56464f12efd7a49f708b
 +    rect->top = y - radiusY;
 +    rect->bottom = y + radiusY;
 +    return true;
++}
++
++// A new flash at `tile`: the area of the one before is repainted without it,
++// and the new one's whole area with it, so neither shows in pieces.
++static void destructStartFlash(int tile, int elevation, float age, float radius, Rect* dirty, bool* anyDirty)
++{
++    auto addDirty = [&](const Rect& rect) {
++        if (*anyDirty) {
++            rectUnion(dirty, &rect, dirty);
++        } else {
++            *dirty = rect;
++            *anyDirty = true;
++        }
++    };
++
++    Rect rect;
++    if (gFlashTile != -1 && gFlashElevation == gElevation && destructFlashRect(&rect)) {
++        // A flash on another level is not drawn here, nor is what it breaks.
++        if (elevation == gElevation) {
++            addDirty(rect);
++        } else {
++            gFlashTile = -1;
++            tileWindowRefreshRect(&rect, gElevation);
++        }
++    }
++    gFlashTile = tile;
++    gFlashElevation = elevation;
++    gFlashAge = age;
++    gFlashRadius = radius;
++    gFlashDirty = true;
++    if (elevation == gElevation && destructFlashRect(&rect)) {
++        addDirty(rect);
++    }
 +}
 +
 +void destructRenderOverlay(Rect* rect, int elevation)
@@ -2744,15 +2777,7 @@ index 0000000000000000000000000000000000000000..79e899a6071f56464f12efd7a49f708b
 +    }
 +
 +    if (gDestructConfig.flash) {
-+        Rect flashRect;
-+        if (gFlashTile != -1 && gFlashElevation == elevation && destructFlashRect(&flashRect)) {
-+            rectUnion(&dirty, &flashRect, &dirty);
-+        }
-+        gFlashTile = tile;
-+        gFlashElevation = elevation;
-+        gFlashAge = 0.0f;
-+        gFlashRadius = 45.0f + 30.0f * power;
-+        gFlashDirty = true;
++        destructStartFlash(tile, elevation, 0.0f, 45.0f + 30.0f * power, &dirty, &anyDirty);
 +    }
 +
 +    if (gDestructConfig.shake && blast != DESTRUCT_BLAST_EMP) {
@@ -3183,11 +3208,7 @@ index 0000000000000000000000000000000000000000..79e899a6071f56464f12efd7a49f708b
 +    }
 +
 +    if (gDestructConfig.flash) {
-+        gFlashTile = tile;
-+        gFlashElevation = elevation;
-+        gFlashAge = 0.0f;
-+        gFlashRadius = 160.0f;
-+        gFlashDirty = true;
++        destructStartFlash(tile, elevation, 0.0f, 160.0f, dirty, anyDirty);
 +    }
 +    if (gDestructConfig.shake) {
 +        gShakeStart = SDL_GetTicks();
@@ -3434,11 +3455,7 @@ index 0000000000000000000000000000000000000000..79e899a6071f56464f12efd7a49f708b
 +        int tile = destructBeamTile();
 +        if (tile != -1) {
 +            // It lights everything around it.
-+            gFlashTile = tile;
-+            gFlashElevation = gBeam.elevation;
-+            gFlashAge = 0.04f;
-+            gFlashRadius = 70.0f;
-+            gFlashDirty = true;
++            destructStartFlash(tile, gBeam.elevation, 0.04f, 70.0f, dirty, anyDirty);
 +
 +            if (gDestructConfig.shake) {
 +                gShakeStart = SDL_GetTicks();

@@ -1,5 +1,5 @@
 diff --git a/src/actions.cc b/src/actions.cc
-index 99ded11f7a085f955524ff19b1e568955b1352b3..1bee8f1c363f49eed2a24dbace82a16a7c9cc9be 100644
+index 99ded11f7a085f955524ff19b1e568955b1352b3..048f38de7cfac8ac6dd9d98425a79ee1b3742279 100644
 --- a/src/actions.cc
 +++ b/src/actions.cc
 @@ -11,6 +11,7 @@
@@ -49,7 +49,7 @@ index 99ded11f7a085f955524ff19b1e568955b1352b3..1bee8f1c363f49eed2a24dbace82a16a
      }
  
      attackComputeDeathFlags(attack);
-@@ -1661,7 +1674,7 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
+@@ -1661,16 +1674,19 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
  
          reg_anim_begin(ANIMATION_REQUEST_RESERVED);
          _register_priority(1);
@@ -57,8 +57,21 @@ index 99ded11f7a085f955524ff19b1e568955b1352b3..1bee8f1c363f49eed2a24dbace82a16a
 +        animationRegisterPlayExplosionSound(explosion, "whn1xxx1", 0, destructPrepare(tile, elevation, 2, maxDamage, DESTRUCT_BLAST_FIRE));
          animationRegisterUnsetFlag(explosion, OBJECT_HIDDEN, 0);
          animationRegisterAnimateAndHide(explosion, ANIM_STAND, 0);
-         _show_damage(attack, 0, 1);
-@@ -1713,6 +1726,8 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
+-        _show_damage(attack, 0, 1);
+ 
+         for (int rotation = 0; rotation < ROTATION_COUNT; rotation++) {
+             animationRegisterUnsetFlag(adjacentExplosions[rotation], OBJECT_HIDDEN, 0);
+             animationRegisterAnimateAndHide(adjacentExplosions[rotation], ANIM_STAND, 0);
+         }
+ 
++        // Wrecked Fallout 2: the ring is queued before the hits, so it goes
++        // off with the center while a creature knocked down there falls.
++        _show_damage(attack, 0, 1);
++
+         animationRegisterCallbackForced(explosion, nullptr, (AnimationCallback*)_combat_explode_scenery, -1);
+         animationRegisterHideObjectForced(explosion);
+ 
+@@ -1713,6 +1729,8 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
  
          _combat_explode_scenery(explosion, nullptr);
  
@@ -226,7 +239,7 @@ index 3893e21ea5aecbf281d52701330b8bdec2474744..607931361cbb56543d54e65191d70aa6
      } while (r >= l);
  
 diff --git a/src/combat.cc b/src/combat.cc
-index 825a57343fe68b3870df43e098a3d8a2f722b843..45cdc550460b36bf0a7a6bbc72fe5f629fe31189 100644
+index 825a57343fe68b3870df43e098a3d8a2f722b843..56df301e78168bcea4b33557a869d23930be658d 100644
 --- a/src/combat.cc
 +++ b/src/combat.cc
 @@ -2098,9 +2098,9 @@ int combatLoad(File* stream)
@@ -242,6 +255,27 @@ index 825a57343fe68b3870df43e098a3d8a2f722b843..45cdc550460b36bf0a7a6bbc72fe5f62
              }
              obj = objectFindNext();
          }
+@@ -4941,12 +4941,19 @@ void _combat_display(Attack* attack)
+         }
+     } else if (mainCritter != nullptr) {
+         mainCritterName = objectGetName(mainCritter);
+-        if (critterGetStat(mainCritter, STAT_GENDER) == GENDER_MALE) {
++        // Wrecked Fallout 2: a target that is no critter, such as a door,
++        // has no stats; its report uses the forms of a male critter.
++        if (FID_TYPE(mainCritter->fid) != OBJ_TYPE_CRITTER || critterGetStat(mainCritter, STAT_GENDER) == GENDER_MALE) {
+             baseMessageId = 600;
+         } else {
+             baseMessageId = 700;
+         }
+     }
++#ifdef WRECKED_TEST
++    if (mainCritter != nullptr && FID_TYPE(mainCritter->fid) != OBJ_TYPE_CRITTER) {
++        fprintf(stderr, "destruct: combat report on %08x at %d, no critter\n", mainCritter->pid, mainCritter->tile);
++    }
++#endif
+ 
+     char text[280];
+     if (attack->defender != nullptr
 diff --git a/src/game.cc b/src/game.cc
 index 978a3859cdf3cb7cbf4c4feffbd203a430afe26b..764ded03a84940c722fabbf6a3099a9b2fd6bfa2 100644
 --- a/src/game.cc
@@ -613,7 +647,7 @@ index 8acca9665e27a8d53276b39c9a5614301d58b9b9..625d8b2b5c9bdafd7c6d3a33bb787732
  }
  
 diff --git a/src/tile.cc b/src/tile.cc
-index 0ac02c41ed2ce39b4cd38bc2b0fb8d6f14ba29d1..d7bca81f9be851db83e547f0606631ae217d3218 100644
+index 0ac02c41ed2ce39b4cd38bc2b0fb8d6f14ba29d1..a0e73afdccb8d5cf037fa0984d84cfd6eddc5f2e 100644
 --- a/src/tile.cc
 +++ b/src/tile.cc
 @@ -11,6 +11,7 @@
@@ -633,7 +667,36 @@ index 0ac02c41ed2ce39b4cd38bc2b0fb8d6f14ba29d1..d7bca81f9be851db83e547f0606631ae
  static void _draw_grid(int tile, int elevation, Rect* rect);
  static void tileRenderFloor(int fid, int x, int y, Rect* rect);
  static int _tile_make_line(int currentCenterTile, int newCenterTile, int* tiles, int tilesCapacity);
-@@ -1267,7 +1268,7 @@ void tileRenderRoofsInRect(Rect* rect, int elevation)
+@@ -809,12 +810,28 @@ int tileDistanceBetween(int tile1, int tile2)
+         return 9999;
+     }
+ 
++    // Wrecked Fallout 2: a tile off the grid is never reached, and a walk
++    // that steps off its edge never comes back, so both count as far away;
++    // any two tiles on the grid are fewer than 400 steps apart.
++    if (!hexGridTileIsValid(tile1) || !hexGridTileIsValid(tile2)) {
++#ifdef WRECKED_TEST
++        fprintf(stderr, "destruct: tile distance from %d to %d: off the grid\n", tile1, tile2);
++#endif
++        return 9999;
++    }
++
+     int x1;
+     int y1;
+     tileToScreenXY(tile2, &x1, &y1, 0);
+ 
+     v2 = tile1;
+     for (i = 0; v2 != tile2; i++) {
++        if (i >= 400 || !hexGridTileIsValid(v2)) {
++#ifdef WRECKED_TEST
++            fprintf(stderr, "destruct: tile distance from %d to %d: the walk left the grid at %d\n", tile1, tile2, v2);
++#endif
++            return 9999;
++        }
+         // TODO: Looks like inlined rotation_to_tile.
+         int x2;
+         int y2;
+@@ -1267,7 +1284,7 @@ void tileRenderRoofsInRect(Rect* rect, int elevation)
                      int screenX;
                      int screenY;
                      squareTileToRoofScreenXY(squareTile, &screenX, &screenY, elevation);
@@ -642,7 +705,7 @@ index 0ac02c41ed2ce39b4cd38bc2b0fb8d6f14ba29d1..d7bca81f9be851db83e547f0606631ae
                  }
              }
          }
-@@ -1325,7 +1326,7 @@ void tile_fill_roof(int x, int y, int elevation, bool on)
+@@ -1325,7 +1342,7 @@ void tile_fill_roof(int x, int y, int elevation, bool on)
  }
  
  // 0x4B24E0
@@ -651,7 +714,7 @@ index 0ac02c41ed2ce39b4cd38bc2b0fb8d6f14ba29d1..d7bca81f9be851db83e547f0606631ae
  {
      CacheEntry* tileFrmHandle;
      Art* tileFrm = artLock(fid, &tileFrmHandle);
-@@ -1344,6 +1345,11 @@ static void tileRenderRoof(int fid, int x, int y, Rect* rect, int light)
+@@ -1344,6 +1361,11 @@ static void tileRenderRoof(int fid, int x, int y, Rect* rect, int light)
  
      if (rectIntersection(&tileRect, rect, &tileRect) == 0) {
          unsigned char* tileFrmBuffer = artGetFrameData(tileFrm, 0, 0);
@@ -663,7 +726,7 @@ index 0ac02c41ed2ce39b4cd38bc2b0fb8d6f14ba29d1..d7bca81f9be851db83e547f0606631ae
          tileFrmBuffer += tileWidth * (tileRect.top - y) + (tileRect.left - x);
  
          CacheEntry* eggFrmHandle;
-@@ -1514,6 +1520,11 @@ bool _square_roof_intersect(int x, int y, int elevation)
+@@ -1514,6 +1536,11 @@ bool _square_roof_intersect(int x, int y, int elevation)
                      squareTileToRoofScreenXY(idx, &v18, &v17, elevation);
  
                      int width = artGetWidth(art, 0, 0);
@@ -675,7 +738,7 @@ index 0ac02c41ed2ce39b4cd38bc2b0fb8d6f14ba29d1..d7bca81f9be851db83e547f0606631ae
                      if (data[width * (y - v17) + x - v18] != 0) {
                          result = true;
                      }
-@@ -1526,6 +1537,56 @@ bool _square_roof_intersect(int x, int y, int elevation)
+@@ -1526,6 +1553,56 @@ bool _square_roof_intersect(int x, int y, int elevation)
      return result;
  }
  

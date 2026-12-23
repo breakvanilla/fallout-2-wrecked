@@ -8,6 +8,8 @@ Two extra keys, with the mouse cursor on the map:
 - G: a meteor falls on the cursor, does 100 to 200 damage to everyone within 6 hexes and breaks the walls there.
 Both are the game's own explosions: they throw people back and hurt everyone near, you too.
 
+To see the keys in the game, press Esc and choose WRECKED. The menu says what each key does.
+
 WHAT YOU NEED
 
 - Your own copy of Fallout 2 from GOG, Steam or Epic Games.

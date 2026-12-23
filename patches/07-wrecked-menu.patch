@@ -1,5 +1,5 @@
 diff --git a/src/options.cc b/src/options.cc
-index 308ea1a03df24a6b1181deaae2a7568255ff7152..b4add0e55c13a998aaf8745faaf62569e925dbd7 100644
+index 308ea1a03df24a6b1181deaae2a7568255ff7152..2bbf4ce9ae9cd7a0f9c636fe48f6d7600bf70d6d 100644
 --- a/src/options.cc
 +++ b/src/options.cc
 @@ -20,10 +20,16 @@
@@ -20,10 +20,17 @@ index 308ea1a03df24a6b1181deaae2a7568255ff7152..b4add0e55c13a998aaf8745faaf62569
  
  typedef enum PauseWindowFrm {
      PAUSE_WINDOW_FRM_BACKGROUND,
-@@ -135,6 +141,11 @@ int showOptions()
+@@ -135,6 +141,18 @@ int showOptions()
                  // PREFERENCES
                  doPreferences(false);
                  break;
++            case KEY_UPPERCASE_W:
++            case KEY_LOWERCASE_W:
++                if (!wreckedMenuAvailable()) {
++                    break;
++                }
++                soundPlayFile("ib1p1xx1");
++                // FALLTHROUGH
 +            case 500 + OPTIONS_WINDOW_WRECKED_OPTION:
 +                windowHide(gOptionsWindow);
 +                wreckedMenuShow(getmsg(&gPreferencesMessageList, &gPreferencesMessageListItem, 4)); // DONE
@@ -32,7 +39,7 @@ index 308ea1a03df24a6b1181deaae2a7568255ff7152..b4add0e55c13a998aaf8745faaf62569
              case KEY_PLUS:
              case KEY_EQUAL:
                  brightnessIncrease();
-@@ -216,12 +227,16 @@ static int optionsWindowInit()
+@@ -216,12 +234,16 @@ static int optionsWindowInit()
          memcpy(_opbtns[index], _optionsFrmImages[cycle + 1].getData(), _optionsFrmImages[OPTIONS_WINDOW_FRM_BUTTON_ON].getWidth() * _optionsFrmImages[OPTIONS_WINDOW_FRM_BUTTON_ON].getHeight());
      }
  
@@ -51,7 +58,7 @@ index 308ea1a03df24a6b1181deaae2a7568255ff7152..b4add0e55c13a998aaf8745faaf62569
          256,
          WINDOW_MODAL | WINDOW_DONT_MOVE_TOP);
  
-@@ -249,17 +264,29 @@ static int optionsWindowInit()
+@@ -249,17 +271,29 @@ static int optionsWindowInit()
      gameMouseSetCursor(MOUSE_CURSOR_ARROW);
  
      gOptionsWindowBuffer = windowGetBuffer(gOptionsWindow);
@@ -84,7 +91,7 @@ index 308ea1a03df24a6b1181deaae2a7568255ff7152..b4add0e55c13a998aaf8745faaf62569
          strcpy(text, msg);
  
          int textX = (_optionsFrmImages[OPTIONS_WINDOW_FRM_BUTTON_ON].getWidth() - fontGetStringWidth(text)) / 2;
-@@ -278,7 +305,7 @@ static int optionsWindowInit()
+@@ -278,7 +312,7 @@ static int optionsWindowInit()
              -1,
              -1,
              -1,

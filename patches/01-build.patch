@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 5e03941804372cfa3acf4626c4d8769afdd38624..4653a46e652d08fcabe584c999bd19e0d54660b5 100644
+index 5e03941804372cfa3acf4626c4d8769afdd38624..cd0e27bab1bedf661d01bc34fcc37372efee7cf1 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -16,6 +16,9 @@ endif()
@@ -32,7 +32,16 @@ index 5e03941804372cfa3acf4626c4d8769afdd38624..4653a46e652d08fcabe584c999bd19e0
      "src/font_manager.cc"
      "src/font_manager.h"
      "src/game_config.cc"
-@@ -292,6 +301,11 @@ if(IOS)
+@@ -244,6 +253,8 @@ target_sources(${EXECUTABLE_NAME} PUBLIC
+     "src/word_wrap.h"
+     "src/worldmap.cc"
+     "src/worldmap.h"
++    "src/wrecked_menu.cc"
++    "src/wrecked_menu.h"
+     "src/xfile.cc"
+     "src/xfile.h"
+ )
+@@ -292,6 +303,11 @@ if(IOS)
      )
  endif()
  
@@ -44,7 +53,7 @@ index 5e03941804372cfa3acf4626c4d8769afdd38624..4653a46e652d08fcabe584c999bd19e0
  if(WIN32)
      target_compile_definitions(${EXECUTABLE_NAME} PUBLIC
          _CRT_SECURE_NO_WARNINGS
-@@ -307,6 +321,11 @@ if(WIN32)
+@@ -307,6 +323,11 @@ if(WIN32)
      )
  endif()
  
@@ -56,7 +65,7 @@ index 5e03941804372cfa3acf4626c4d8769afdd38624..4653a46e652d08fcabe584c999bd19e0
  if(WIN32)
      target_sources(${EXECUTABLE_NAME} PUBLIC
          "os/windows/fallout2-ce.ico"
-@@ -342,20 +361,20 @@ if(APPLE)
+@@ -342,20 +363,20 @@ if(APPLE)
          set_source_files_properties(${RESOURCES} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
  
          set_target_properties(${EXECUTABLE_NAME} PROPERTIES
@@ -84,7 +93,7 @@ index 5e03941804372cfa3acf4626c4d8769afdd38624..4653a46e652d08fcabe584c999bd19e0
  endif()
  
  add_subdirectory("third_party/fpattern")
-@@ -388,7 +407,7 @@ if(APPLE)
+@@ -388,7 +409,7 @@ if(APPLE)
  
          set(CPACK_GENERATOR "DragNDrop")
          set(CPACK_DMG_DISABLE_APPLICATIONS_SYMLINK ON)

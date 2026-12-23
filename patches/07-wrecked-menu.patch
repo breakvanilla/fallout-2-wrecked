@@ -1,0 +1,405 @@
+diff --git a/src/options.cc b/src/options.cc
+index 308ea1a03df24a6b1181deaae2a7568255ff7152..b4add0e55c13a998aaf8745faaf62569e925dbd7 100644
+--- a/src/options.cc
++++ b/src/options.cc
+@@ -20,10 +20,16 @@
+ #include "text_font.h"
+ #include "tile.h"
+ #include "window_manager.h"
++#include "wrecked_menu.h"
+ 
+ namespace fallout {
+ 
+-#define OPTIONS_WINDOW_BUTTONS_COUNT (10)
++// Wrecked Fallout 2: two for the WRECKED button.
++#define OPTIONS_WINDOW_BUTTONS_COUNT (12)
++
++// The WRECKED button, below PREFERENCES, comes after the game's five options.
++#define OPTIONS_WINDOW_WRECKED_INDEX (3)
++#define OPTIONS_WINDOW_WRECKED_OPTION (5)
+ 
+ typedef enum PauseWindowFrm {
+     PAUSE_WINDOW_FRM_BACKGROUND,
+@@ -135,6 +141,11 @@ int showOptions()
+                 // PREFERENCES
+                 doPreferences(false);
+                 break;
++            case 500 + OPTIONS_WINDOW_WRECKED_OPTION:
++                windowHide(gOptionsWindow);
++                wreckedMenuShow(getmsg(&gPreferencesMessageList, &gPreferencesMessageListItem, 4)); // DONE
++                windowShow(gOptionsWindow);
++                break;
+             case KEY_PLUS:
+             case KEY_EQUAL:
+                 brightnessIncrease();
+@@ -216,12 +227,16 @@ static int optionsWindowInit()
+         memcpy(_opbtns[index], _optionsFrmImages[cycle + 1].getData(), _optionsFrmImages[OPTIONS_WINDOW_FRM_BUTTON_ON].getWidth() * _optionsFrmImages[OPTIONS_WINDOW_FRM_BUTTON_ON].getHeight());
+     }
+ 
++    bool hasWreckedMenu = wreckedMenuAvailable();
++    int extraHeight = hasWreckedMenu ? _optionsFrmImages[OPTIONS_WINDOW_FRM_BUTTON_ON].getHeight() + 3 : 0;
++    int optionsWindowHeight = _optionsFrmImages[OPTIONS_WINDOW_FRM_BACKGROUND].getHeight() + extraHeight;
++
+     int optionsWindowX = (screenGetWidth() - _optionsFrmImages[OPTIONS_WINDOW_FRM_BACKGROUND].getWidth()) / 2;
+-    int optionsWindowY = (screenGetHeight() - _optionsFrmImages[OPTIONS_WINDOW_FRM_BACKGROUND].getHeight()) / 2 - 60;
++    int optionsWindowY = (screenGetHeight() - optionsWindowHeight) / 2 - 60;
+     gOptionsWindow = windowCreate(optionsWindowX,
+         optionsWindowY,
+         _optionsFrmImages[0].getWidth(),
+-        _optionsFrmImages[0].getHeight(),
++        optionsWindowHeight,
+         256,
+         WINDOW_MODAL | WINDOW_DONT_MOVE_TOP);
+ 
+@@ -249,17 +264,29 @@ static int optionsWindowInit()
+     gameMouseSetCursor(MOUSE_CURSOR_ARROW);
+ 
+     gOptionsWindowBuffer = windowGetBuffer(gOptionsWindow);
+-    memcpy(gOptionsWindowBuffer, _optionsFrmImages[OPTIONS_WINDOW_FRM_BACKGROUND].getData(), _optionsFrmImages[OPTIONS_WINDOW_FRM_BACKGROUND].getWidth() * _optionsFrmImages[OPTIONS_WINDOW_FRM_BACKGROUND].getHeight());
++    // The upper and the lower half of the plate, moved apart by the extra
++    // height; the rows between are in both.
++    int plateWidth = _optionsFrmImages[OPTIONS_WINDOW_FRM_BACKGROUND].getWidth();
++    int upperHeight = optionsWindowHeight / 2;
++    memcpy(gOptionsWindowBuffer, _optionsFrmImages[OPTIONS_WINDOW_FRM_BACKGROUND].getData(), plateWidth * upperHeight);
++    memcpy(gOptionsWindowBuffer + plateWidth * upperHeight,
++        _optionsFrmImages[OPTIONS_WINDOW_FRM_BACKGROUND].getData() + plateWidth * (upperHeight - extraHeight),
++        plateWidth * (optionsWindowHeight - upperHeight));
+ 
+     fontSetCurrent(103);
+ 
+     int textY = (_optionsFrmImages[OPTIONS_WINDOW_FRM_BUTTON_ON].getHeight() - fontGetLineHeight()) / 2 + 1;
+     int buttonY = 17;
++    int buttonsCount = hasWreckedMenu ? OPTIONS_WINDOW_BUTTONS_COUNT : OPTIONS_WINDOW_BUTTONS_COUNT - 2;
+ 
+-    for (int index = 0; index < OPTIONS_WINDOW_BUTTONS_COUNT; index += 2) {
++    for (int index = 0; index < buttonsCount; index += 2) {
+         char text[128];
+ 
+-        const char* msg = getmsg(&gPreferencesMessageList, &gPreferencesMessageListItem, index / 2);
++        int option = index / 2;
++        if (hasWreckedMenu && option >= OPTIONS_WINDOW_WRECKED_INDEX) {
++            option = option == OPTIONS_WINDOW_WRECKED_INDEX ? OPTIONS_WINDOW_WRECKED_OPTION : option - 1;
++        }
++        const char* msg = option == OPTIONS_WINDOW_WRECKED_OPTION ? "WRECKED" : getmsg(&gPreferencesMessageList, &gPreferencesMessageListItem, option);
+         strcpy(text, msg);
+ 
+         int textX = (_optionsFrmImages[OPTIONS_WINDOW_FRM_BUTTON_ON].getWidth() - fontGetStringWidth(text)) / 2;
+@@ -278,7 +305,7 @@ static int optionsWindowInit()
+             -1,
+             -1,
+             -1,
+-            index / 2 + 500,
++            option + 500,
+             _opbtns[index],
+             _opbtns[index + 1],
+             nullptr,
+diff --git a/src/wrecked_menu.cc b/src/wrecked_menu.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a0b257bbf45260bea85b9a493f1120e520f5838
+--- /dev/null
++++ b/src/wrecked_menu.cc
+@@ -0,0 +1,285 @@
++#include "wrecked_menu.h"
++
++#include <stdio.h>
++#include <string.h>
++
++#include <algorithm>
++#include <iterator>
++#include <string>
++#include <vector>
++
++#include "art.h"
++#include "color.h"
++#include "debug.h"
++#include "destruct.h"
++#include "draw.h"
++#include "game.h"
++#include "game_sound.h"
++#include "graph_lib.h"
++#include "input.h"
++#include "kb.h"
++#include "preferences.h"
++#include "svga.h"
++#include "text_font.h"
++#include "window_manager.h"
++#include "word_wrap.h"
++
++namespace fallout {
++
++// The menu with the mod's keys, laid out like the window where the player picks
++// a perk (`perkDialogDrawCard` in character_editor.cc) and in its art.
++typedef struct WreckedKey {
++    const char* key;
++    const char* name;
++    // In `art/skilldex/`.
++    int pictureFrmId;
++    bool (*isOn)();
++    // "%s" is where wallsText goes, left out with `walls=0` in wrecked.ini.
++    const char* text;
++    const char* wallsText;
++} WreckedKey;
++
++static const WreckedKey gWreckedKeys[] = {
++    {
++        "X",
++        "Orbital beam",
++        64, // jinxed.frm
++        destructBeamKeyOn,
++        "Press X to call down a beam from orbit. It follows your cursor for two seconds and breaks roofs%s. It can hurt you too.",
++        " and walls",
++    },
++    {
++        "X",
++        "Explosion",
++        39, // traps.frm
++        destructExplosionKeyOn,
++        "Press X to set off an explosion at your cursor.%s It can hurt you too.",
++        " It breaks walls.",
++    },
++    {
++        "G",
++        "Meteor",
++        74, // damage.frm
++        destructMeteorKeyOn,
++        "Press G to drop a meteor on your cursor. It breaks roofs%s and hits everyone within 6 hexes. It can hurt you too.",
++        " and walls",
++    },
++};
++
++#define WRECKED_MENU_WIDTH (573)
++#define WRECKED_MENU_HEIGHT (230)
++#define WRECKED_MENU_LIST_X (45)
++#define WRECKED_MENU_LIST_Y (43)
++#define WRECKED_MENU_LIST_WIDTH (192)
++#define WRECKED_MENU_ROWS_MAX (11)
++#define WRECKED_MENU_CARD_X (280)
++// The plate of the DONE button; its light and its text are on it.
++#define WRECKED_MENU_DONE_X (90)
++#define WRECKED_MENU_DONE_EVENT (500)
++// Plus the row.
++#define WRECKED_MENU_ROW_EVENT (510)
++
++static_assert(std::size(gWreckedKeys) <= WRECKED_MENU_ROWS_MAX, "the list has no scrolling");
++
++bool wreckedMenuAvailable()
++{
++    return std::any_of(std::begin(gWreckedKeys), std::end(gWreckedKeys), [](const WreckedKey& key) { return key.isOn(); });
++}
++
++// The art has two button plates. This menu has one button: its plate goes to the
++// middle, over a bar filled with the bare metal left of the plates.
++static void wreckedMenuDrawPlate(unsigned char* buffer, const unsigned char* art)
++{
++    const int top = 181;
++    const int height = 27;
++    const int metalX = 14;
++    const int metalWidth = 22;
++
++    for (int y = top; y < top + height; y++) {
++        const unsigned char* source = art + WRECKED_MENU_WIDTH * y;
++        unsigned char* dest = buffer + WRECKED_MENU_WIDTH * y;
++        for (int x = 0; x < 204; x++) {
++            // Every second copy is mirrored, so that the copies join.
++            int column = x % (2 * metalWidth);
++            dest[37 + x] = source[metalX + std::min(column, 2 * metalWidth - 1 - column)];
++        }
++        memcpy(dest + WRECKED_MENU_DONE_X, source + 36, 99);
++    }
++}
++
++static void wreckedMenuDrawCard(int win, const WreckedKey* key)
++{
++    unsigned char* buffer = windowGetBuffer(win);
++
++    // Dark pixels are the drawing: the text may run up to them.
++    int textWidth = 133;
++    FrmImage picture;
++    if (picture.lock(buildFid(OBJ_TYPE_SKILLDEX, key->pictureFrmId, 0, 0, 0))) {
++        int width = picture.getWidth();
++        blitBufferToBuffer(picture.getData(), width, picture.getHeight(), width, buffer + WRECKED_MENU_WIDTH * 64 + 413, WRECKED_MENU_WIDTH);
++
++        int left = 150;
++        for (int index = 0; index < width * picture.getHeight(); index++) {
++            if (HighRGB(picture.getData()[index]) < 2) {
++                left = std::min(left, index % width);
++            }
++        }
++        textWidth += std::max(left - 8, 0);
++    }
++
++    fontSetCurrent(102);
++    int nameHeight = fontGetLineHeight();
++    int keyX = WRECKED_MENU_CARD_X + fontGetStringWidth(key->name) + 8;
++    fontDrawText(buffer + WRECKED_MENU_WIDTH * 27 + WRECKED_MENU_CARD_X, key->name, WRECKED_MENU_WIDTH, WRECKED_MENU_WIDTH, _colorTable[0]);
++    windowDrawLine(win, WRECKED_MENU_CARD_X, 27 + nameHeight, 545, 27 + nameHeight, _colorTable[0]);
++    windowDrawLine(win, WRECKED_MENU_CARD_X, 28 + nameHeight, 545, 28 + nameHeight, _colorTable[0]);
++
++    fontSetCurrent(101);
++    int lineHeight = fontGetLineHeight();
++    std::string keyText = std::string("(") + key->key + ")";
++    fontDrawText(buffer + WRECKED_MENU_WIDTH * (23 + nameHeight - lineHeight) + keyX, keyText.c_str(), WRECKED_MENU_WIDTH, WRECKED_MENU_WIDTH, _colorTable[0]);
++
++    char text[512];
++    snprintf(text, sizeof(text), key->text, destructBreaksWalls() ? key->wallsText : "");
++    short beginnings[WORD_WRAP_MAX_COUNT];
++    short count;
++    if (wordWrap(text, textWidth, beginnings, &count) != 0) {
++        return;
++    }
++    for (int line = 0; line < count - 1; line++) {
++        std::string part(text + beginnings[line], text + std::min((int)beginnings[line + 1], (int)strlen(text)));
++        fontDrawText(buffer + WRECKED_MENU_WIDTH * (70 + (lineHeight + 1) * line) + WRECKED_MENU_CARD_X, part.c_str(), WRECKED_MENU_WIDTH, WRECKED_MENU_WIDTH, _colorTable[0]);
++    }
++}
++
++static void wreckedMenuDraw(int win, const unsigned char* art, const std::vector<const WreckedKey*>& keys, int current, int rowHeight, const char* doneText)
++{
++    unsigned char* buffer = windowGetBuffer(win);
++
++    memcpy(buffer, art, WRECKED_MENU_WIDTH * WRECKED_MENU_HEIGHT);
++    wreckedMenuDrawPlate(buffer, art);
++
++    fontSetCurrent(103);
++    fontDrawText(buffer + WRECKED_MENU_WIDTH * 16 + 49, "WRECKED", WRECKED_MENU_WIDTH, WRECKED_MENU_WIDTH, _colorTable[18979]);
++    fontDrawText(buffer + WRECKED_MENU_WIDTH * 186 + WRECKED_MENU_DONE_X + 33, doneText, WRECKED_MENU_WIDTH, WRECKED_MENU_WIDTH, _colorTable[18979]);
++
++    fontSetCurrent(101);
++    for (int row = 0; row < (int)keys.size(); row++) {
++        int color = _colorTable[row == current ? 32747 : 992];
++        unsigned char* line = buffer + WRECKED_MENU_WIDTH * (WRECKED_MENU_LIST_Y + rowHeight * row) + WRECKED_MENU_LIST_X;
++        fontDrawText(line, keys[row]->key, WRECKED_MENU_WIDTH, WRECKED_MENU_WIDTH, color);
++        fontDrawText(line + 22, keys[row]->name, WRECKED_MENU_WIDTH, WRECKED_MENU_WIDTH, color);
++    }
++
++    wreckedMenuDrawCard(win, keys[current]);
++    windowRefresh(win);
++}
++
++void wreckedMenuShow(const char* doneText)
++{
++    std::vector<const WreckedKey*> keys;
++    for (const WreckedKey& key : gWreckedKeys) {
++        if (key.isOn()) {
++            keys.push_back(&key);
++        }
++    }
++
++    FrmImage background;
++    FrmImage redButtonUp;
++    FrmImage redButtonDown;
++    if (keys.empty()
++        || !background.lock(buildFid(OBJ_TYPE_INTERFACE, 86, 0, 0, 0)) // perkwin.frm
++        || !redButtonUp.lock(buildFid(OBJ_TYPE_INTERFACE, 8, 0, 0, 0)) // lilredup.frm
++        || !redButtonDown.lock(buildFid(OBJ_TYPE_INTERFACE, 9, 0, 0, 0))) { // lilreddn.frm
++        debugPrint("\n** Error opening the Wrecked menu! **\n");
++        return;
++    }
++
++    int win = windowCreate((screenGetWidth() - WRECKED_MENU_WIDTH) / 2,
++        (screenGetHeight() - WRECKED_MENU_HEIGHT) / 2,
++        WRECKED_MENU_WIDTH,
++        WRECKED_MENU_HEIGHT,
++        256,
++        WINDOW_MODAL | WINDOW_DONT_MOVE_TOP);
++    if (win == -1) {
++        debugPrint("\n** Error opening the Wrecked menu! **\n");
++        return;
++    }
++
++    int oldFont = fontGetCurrent();
++    fontSetCurrent(101);
++    int rowHeight = fontGetLineHeight() + 2;
++    int current = 0;
++
++    int doneButton = buttonCreate(win, WRECKED_MENU_DONE_X + 12, 186, redButtonUp.getWidth(), redButtonUp.getHeight(), -1, -1, -1, WRECKED_MENU_DONE_EVENT, redButtonUp.getData(), redButtonDown.getData(), nullptr, BUTTON_FLAG_TRANSPARENT);
++    if (doneButton != -1) {
++        buttonSetCallbacks(doneButton, _gsound_red_butt_press, _gsound_red_butt_release);
++    }
++
++    for (int row = 0; row < (int)keys.size(); row++) {
++        buttonCreate(win, WRECKED_MENU_LIST_X, WRECKED_MENU_LIST_Y + rowHeight * row, WRECKED_MENU_LIST_WIDTH, rowHeight, -1, -1, WRECKED_MENU_ROW_EVENT + row, -1, nullptr, nullptr, nullptr, BUTTON_FLAG_TRANSPARENT);
++    }
++    wreckedMenuDraw(win, background.getData(), keys, current, rowHeight, doneText);
++
++    bool done = false;
++    while (!done) {
++        sharedFpsLimiter.mark();
++
++        int keyCode = inputGetInput();
++        int selected = current;
++        switch (keyCode) {
++        case KEY_RETURN:
++            soundPlayFile("ib1p1xx1");
++            // FALLTHROUGH
++        case KEY_ESCAPE:
++        case WRECKED_MENU_DONE_EVENT:
++            done = true;
++            break;
++        case KEY_ARROW_UP:
++            selected = std::max(current - 1, 0);
++            break;
++        case KEY_ARROW_DOWN:
++            selected = std::min(current + 1, (int)keys.size() - 1);
++            break;
++        case KEY_PLUS:
++        case KEY_EQUAL:
++            brightnessIncrease();
++            break;
++        case KEY_MINUS:
++        case KEY_UNDERSCORE:
++            brightnessDecrease();
++            break;
++        case KEY_F12:
++            takeScreenshot();
++            break;
++        case KEY_CTRL_Q:
++        case KEY_CTRL_X:
++        case KEY_F10:
++            showQuitConfirmationDialog();
++            break;
++        default:
++            if (keyCode >= WRECKED_MENU_ROW_EVENT && keyCode < WRECKED_MENU_ROW_EVENT + (int)keys.size()) {
++                selected = keyCode - WRECKED_MENU_ROW_EVENT;
++            }
++            break;
++        }
++
++        if (selected != current) {
++            current = selected;
++            soundPlayFile("isdxxxx1");
++            wreckedMenuDraw(win, background.getData(), keys, current, rowHeight, doneText);
++        }
++
++        if (_game_user_wants_to_quit != 0) {
++            done = true;
++        }
++
++        renderPresent();
++        sharedFpsLimiter.throttle();
++    }
++
++    windowDestroy(win);
++    fontSetCurrent(oldFont);
++}
++
++} // namespace fallout
+diff --git a/src/wrecked_menu.h b/src/wrecked_menu.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0bb73abb7e041a6eceed905d250380c278d00548
+--- /dev/null
++++ b/src/wrecked_menu.h
+@@ -0,0 +1,13 @@
++#ifndef WRECKED_MENU_H
++#define WRECKED_MENU_H
++
++namespace fallout {
++
++// Whether wrecked.ini leaves any key on to list.
++bool wreckedMenuAvailable();
++// Lists the mod's keys and what they do, until the player closes it.
++void wreckedMenuShow(const char* doneText);
++
++} // namespace fallout
++
++#endif /* WRECKED_MENU_H */

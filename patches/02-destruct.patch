@@ -1,9 +1,9 @@
 diff --git a/src/destruct.cc b/src/destruct.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..6af7c8308acd1202518dd9d82574edbe33703054
+index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4ac944423e
 --- /dev/null
 +++ b/src/destruct.cc
-@@ -0,0 +1,4573 @@
+@@ -0,0 +1,4592 @@
 +#include "destruct.h"
 +
 +#include <math.h>
@@ -456,6 +456,26 @@ index 0000000000000000000000000000000000000000..6af7c8308acd1202518dd9d82574edbe
 +    gDestructConfig.maxDecals = std::clamp(gDestructConfig.maxDecals, 0, 20000);
 +    gDestructConfig.wallStrength = std::clamp(gDestructConfig.wallStrength, 1, 1000);
 +    gDestructConfig.sceneryStrength = std::clamp(gDestructConfig.sceneryStrength, 1, 1000);
++}
++
++bool destructBeamKeyOn()
++{
++    return gDestructInitialized && gDestructConfig.testKey && gDestructConfig.beam;
++}
++
++bool destructExplosionKeyOn()
++{
++    return gDestructInitialized && gDestructConfig.testKey && !gDestructConfig.beam;
++}
++
++bool destructMeteorKeyOn()
++{
++    return gDestructInitialized && gDestructConfig.meteor;
++}
++
++bool destructBreaksWalls()
++{
++    return gDestructConfig.walls;
 +}
 +
 +static void destructLoadSprites()
@@ -3236,7 +3256,7 @@ index 0000000000000000000000000000000000000000..6af7c8308acd1202518dd9d82574edbe
 +
 +void destructMeteorAtCursor()
 +{
-+    if (!gDestructConfig.meteor) {
++    if (!destructMeteorKeyOn()) {
 +        return;
 +    }
 +
@@ -3779,12 +3799,11 @@ index 0000000000000000000000000000000000000000..6af7c8308acd1202518dd9d82574edbe
 +
 +void destructExplodeAtCursor()
 +{
-+    if (!gDestructInitialized || !gDestructConfig.enabled || !gDestructConfig.testKey) {
++    if (destructBeamKeyOn()) {
++        destructBeamAtCursor();
 +        return;
 +    }
-+
-+    if (gDestructConfig.beam) {
-+        destructBeamAtCursor();
++    if (!destructExplosionKeyOn()) {
 +        return;
 +    }
 +
@@ -4579,10 +4598,10 @@ index 0000000000000000000000000000000000000000..6af7c8308acd1202518dd9d82574edbe
 +} // namespace fallout
 diff --git a/src/destruct.h b/src/destruct.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..125062da2cc7c670b2cf6b13d6c5eddb56ce4901
+index 0000000000000000000000000000000000000000..afae36a08894467d0d5cf88f0b17f804fa97ade6
 --- /dev/null
 +++ b/src/destruct.h
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,80 @@
 +#ifndef FALLOUT_DESTRUCT_H_
 +#define FALLOUT_DESTRUCT_H_
 +
@@ -4605,6 +4624,13 @@ index 0000000000000000000000000000000000000000..125062da2cc7c670b2cf6b13d6c5eddb
 +void destructExit();
 +// A new game: forgets every map's craters and debris.
 +void destructReset();
++
++// What the keys do with the player's settings; a key that is off does nothing.
++bool destructBeamKeyOn();
++bool destructExplosionKeyOn();
++bool destructMeteorKeyOn();
++bool destructBreaksWalls();
++
 +// After a map is loaded, and when the player leaves a map that isn't saved.
 +void destructMapEnter();
 +void destructMapForget(const char* mapName);

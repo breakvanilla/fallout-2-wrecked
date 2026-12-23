@@ -19,6 +19,7 @@ PARTS="
 04-input-and-platform:src/dinput.cc src/input.cc src/win32.cc src/file_find.cc
 05-test-runs:src/main.cc
 06-armed-explosives:src/item.cc
+07-wrecked-menu:src/options.cc src/wrecked_menu.cc src/wrecked_menu.h
 "
 
 # new files show up in the diff only once git knows about them; a copy of the index keeps the engine's own untouched

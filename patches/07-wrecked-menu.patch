@@ -102,10 +102,10 @@ index 308ea1a03df24a6b1181deaae2a7568255ff7152..2bbf4ce9ae9cd7a0f9c636fe48f6d760
              nullptr,
 diff --git a/src/wrecked_menu.cc b/src/wrecked_menu.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..3a0b257bbf45260bea85b9a493f1120e520f5838
+index 0000000000000000000000000000000000000000..aa1ad155ad199de723bb84cb74152c5a26c6dd97
 --- /dev/null
 +++ b/src/wrecked_menu.cc
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,293 @@
 +#include "wrecked_menu.h"
 +
 +#include <stdio.h>
@@ -171,6 +171,14 @@ index 0000000000000000000000000000000000000000..3a0b257bbf45260bea85b9a493f1120e
 +        destructMeteorKeyOn,
 +        "Press G to drop a meteor on your cursor. It breaks roofs%s and hits everyone within 6 hexes. It can hurt you too.",
 +        " and walls",
++    },
++    {
++        "K",
++        "Tactical nuclear bomb",
++        83, // radresis.frm
++        destructNukeAllowed,
++        "Press K to get a tactical nuclear bomb. Use it like dynamite: set the timer, put it down and run. It destroys everything around it.",
++        nullptr,
 +    },
 +};
 +

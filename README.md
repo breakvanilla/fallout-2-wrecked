@@ -10,6 +10,7 @@ Wrecked Fallout 2 is a Fallout 2 mod where explosions break things. It is a modi
 - Craters, scorch marks and rubble stay on the ground, and the damage is kept in your saves.
 - X calls an orbital beam down at the cursor; it follows the cursor for two seconds, burning through roofs and setting off blasts.
 - G drops a meteor on the cursor; it breaks more, and wider, than any explosion.
+- K puts a tactical nuclear bomb in your inventory. Use it like dynamite. It destroys everything around it, quest items too, so save first.
 
 The beam and the meteor are the game's own explosions: they throw people back and hurt everyone near, the player too.
 
@@ -32,13 +33,14 @@ Download the zip from the [latest release](https://github.com/breakvanilla/fallo
 
 ## What is in this repository
 
-- `patches/`: the mod's changes to fallout2-ce, one patch per part: build settings and the program's name (`01-build`), the mod itself in the new files `src/destruct.cc` and `src/destruct.h` (`02-destruct`), its hooks into the game's explosions, drawing, maps and saves, with more sounds playing at once, a bigger art cache and a faster cache lookup (`03-game-hooks`), mouse and trackpad input and finding the game folder (`04-input-and-platform`), the hidden test runs (`05-test-runs`), the damage of dynamite and plastic explosives with their timer set, which fallout2-ce leaves out (`06-armed-explosives`), and the WRECKED menu, which opens from the Esc menu and lists the mod's keys, in the new files `src/wrecked_menu.cc` and `src/wrecked_menu.h` (`07-wrecked-menu`). Each key there is a row in `gWreckedKeys`.
+- `patches/`: the mod's changes to fallout2-ce, one patch per part: build settings and the program's name (`01-build`), the mod itself in the new files `src/destruct.cc` and `src/destruct.h` (`02-destruct`), its hooks into the game's explosions, drawing, maps and saves, with more sounds playing at once, a bigger art cache and a faster cache lookup (`03-game-hooks`), mouse and trackpad input and finding the game folder (`04-input-and-platform`), the hidden test runs (`05-test-runs`), the damage of dynamite and plastic explosives with their timer set, which fallout2-ce leaves out (`06-armed-explosives`), the WRECKED menu, which opens from the Esc menu and lists the mod's keys, in the new files `src/wrecked_menu.cc` and `src/wrecked_menu.h` (`07-wrecked-menu`; each key there is a row in `gWreckedKeys`), and the tactical nuclear bomb with its item, blast wave and mushroom cloud, and the video decoder [pl_mpeg](https://github.com/phoboslab/pl_mpeg) (`08-nuclear-bomb`).
 - `build.sh`: on the first run clones fallout2-ce into `build/engine/` at upstream commit `e97087b` of https://github.com/alexbatalov/fallout2-ce and applies `patches/`. Then it builds the program.
 - `tools/update-patches.sh`: writes engine changes back into `patches/`.
 - `cmake/mingw-w64-x86_64.cmake`: CMake toolchain for the Windows build.
-- `wrecked/wrecked-fallout-2/`: what the game reads, `sprites.dat` (debris art) and `wrecked.ini` (settings, each explained in the file).
+- `wrecked/wrecked-fallout-2/`: what the game reads: `sprites.dat` (debris art), `crater.dat` (the bomb's crater), `explosion.dat` (its mushroom cloud), `bomb*.frm` (pictures of the bomb) and `wrecked.ini` (settings, each explained in the file).
 - `wrecked/render_assets.py`: Blender script that renders the debris, puffs, craters and rubble at 8 times game size, as grey shade maps that the game colours by what blew up.
 - `wrecked/pack.py`: shrinks the renders and writes `sprites.dat`. `wrecked/preview.py` draws every sprite for a quick look.
+- `wrecked/bomb/`: `render.py` and `pack.py` make the pictures of the bomb, `crater.py` its crater, and `explosion.py` packs its mushroom cloud, light and sound.
 - `wrecked/install.sh`: puts the Mac build into the local game folder.
 - `wrecked/test_game.sh`, `wrecked/test_run.sh`, `wrecked/sheet.py`: hidden test runs, and test frames side by side.
 - `wrecked/dat2.py`, `wrecked/frm.py`: read `master.dat` and FRM art.
@@ -80,7 +82,7 @@ To move to a newer fallout2-ce: run `tools/update-patches.sh`, move `build/engin
 
 ## Rebuilding the art
 
-The Python scripts need numpy, pillow and scipy, for example in a `.venv` in the repo root: `uv venv .venv && uv pip install --python .venv/bin/python -r wrecked/requirements.txt`. The renders go to `wrecked/work/`, which git ignores.
+The Python scripts need numpy, pillow, scipy and numba, for example in a `.venv` in the repo root: `uv venv .venv && uv pip install --python .venv/bin/python -r wrecked/requirements.txt`. The renders go to `wrecked/work/`, which git ignores.
 
 ```sh
 cd wrecked
@@ -88,6 +90,8 @@ cd wrecked
 # or only some groups: rocks, puffs, craters, piles, materials
 /Applications/Blender.app/Contents/MacOS/Blender -b --python render_assets.py -- work/render materials
 ../.venv/bin/python pack.py work/render wrecked-fallout-2/sprites.dat
+# the bomb's crater, in the colours of the game's palette
+../.venv/bin/python bomb/crater.py ../build/game/master.dat wrecked-fallout-2/crater.dat
 ```
 
 ## Test runs
@@ -123,6 +127,12 @@ WRECKED_TEST_SLOT=1 wrecked/test_run.sh met1 DESTRUCT_TEST_METEOR=-206
 WRECKED_TEST_SLOT=3 wrecked/test_run.sh aim1 DESTRUCT_TEST_AIM=150,280
 ```
 
+A nuclear bomb in Klamath with a picture every 60 frames, a save and a load, then a visit to Modoc and back; the log counts what is left each time. The comment of `destructTestNuke` in `src/main.cc` explains its other settings:
+
+```sh
+MAP=klamall.map wrecked/test_run.sh nuke1 DESTRUCT_TEST_NUKE=22521 DESTRUCT_TEST_EVERY=60 DESTRUCT_TEST_SAVE=9 DESTRUCT_TEST_VISIT=modmain.map
+```
+
 - `DESTRUCT_WEAR=1 DESTRUCT_ADD_ITEMS=14:60 DESTRUCT_RESAVE=Name`, with `WRECKED_TEST_SLOT`, puts on leather armor, adds 60 explosive rockets and saves the slot again as Name. With it, `DESTRUCT_STRENGTH=10`, `DESTRUCT_LEVEL=12` and `DESTRUCT_HP=500` raise the player's Strength, level and hit points, and `DESTRUCT_WIELD=13:14` loads a rocket launcher from the inventory's rockets and puts it in the right hand. `DESTRUCT_LIST=1` also prints the player's level, hit points, Strength, carried weight and inventory; `DESTRUCT_TEST_THROW` throws the player's own item when the inventory has one.
 - `DESTRUCT_TEST_GAP=N` gives each `DESTRUCT_TEST` explosion N frames before the next one (default 150; fewer let them overlap), and `DESTRUCT_TEST_METEORS=1` drops meteors on those tiles instead.
 - `DESTRUCT_TEST_CLICK=1` makes `DESTRUCT_TEST_THROW` attack as the player's click on the target does, so combat starts as in play and ends at the player's turn; with it, `DESTRUCT_TEST_SHOTS=N` attacks N times, reloading from `DESTRUCT_TEST_AMMO` when the weapon is empty.
@@ -131,6 +141,6 @@ WRECKED_TEST_SLOT=3 wrecked/test_run.sh aim1 DESTRUCT_TEST_AIM=150,280
 
 ## Licence
 
-fallout2-ce is under the Sustainable Use License ([`LICENSE.md`](LICENSE.md)), and so is this mod: it may be used, changed and shared free of charge, for non-commercial purposes. The packages also contain SDL2 and zlib (zlib licence), fpattern (MIT) and, on Windows, the MinGW-w64 runtime; their licences are in `wrecked-fallout-2/LICENSES`.
+fallout2-ce is under the Sustainable Use License ([`LICENSE.md`](LICENSE.md)), and so is this mod: it may be used, changed and shared free of charge, for non-commercial purposes. The packages also contain SDL2 and zlib (zlib licence), fpattern and pl_mpeg (MIT) and, on Windows, the MinGW-w64 runtime; their licences are in `wrecked-fallout-2/LICENSES`.
 
 Fallout 2 is a trademark of Bethesda Softworks. This is a free fan mod, not made or endorsed by Bethesda. Neither this repository nor the packages contain files from the original game.

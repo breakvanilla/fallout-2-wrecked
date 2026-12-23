@@ -15,11 +15,12 @@ mkdir "$OUT"
 PARTS="
 01-build:CMakeLists.txt os
 02-destruct:src/destruct.cc src/destruct.h
-03-game-hooks:src/actions.cc src/animation.cc src/animation.h src/art.cc src/audio_engine.cc src/cache.cc src/combat.cc src/combat.h src/combat_defs.h src/game.cc src/loadsave.cc src/loadsave.h src/map.cc src/object.cc src/scripts.cc src/scripts.h src/sound_effects_cache.h src/svga.cc src/tile.cc src/tile.h
+03-game-hooks:src/actions.cc src/animation.cc src/animation.h src/art.cc src/audio_engine.cc src/cache.cc src/combat.cc src/combat.h src/combat_defs.h src/game.cc src/loadsave.cc src/loadsave.h src/map.cc src/object.cc src/scripts.cc src/scripts.h src/sound_effects_cache.h src/svga.cc src/svga.h src/tile.cc src/tile.h
 04-input-and-platform:src/dinput.cc src/input.cc src/win32.cc src/file_find.cc
 05-test-runs:src/main.cc
 06-armed-explosives:src/item.cc
 07-wrecked-menu:src/options.cc src/wrecked_menu.cc src/wrecked_menu.h
+08-nuclear-bomb:src/bomb.cc src/bomb.h src/cloud.cc src/cloud.h src/nuke.cc src/nuke.h src/inventory.cc src/proto.cc src/proto_instance.cc src/queue.cc src/queue.h third_party/pl_mpeg
 "
 
 # new files show up in the diff only once git knows about them; a copy of the index keeps the engine's own untouched

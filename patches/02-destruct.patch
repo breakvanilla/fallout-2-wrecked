@@ -1,9 +1,9 @@
 diff --git a/src/destruct.cc b/src/destruct.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4ac944423e
+index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f402a968926
 --- /dev/null
 +++ b/src/destruct.cc
-@@ -0,0 +1,4592 @@
+@@ -0,0 +1,6936 @@
 +#include "destruct.h"
 +
 +#include <math.h>
@@ -23,7 +23,10 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +#include "actions.h"
 +#include "animation.h"
 +#include "art.h"
++#include "bomb.h"
++#include "cloud.h"
 +#include "color.h"
++#include "combat.h"
 +#include "combat_defs.h"
 +#include "config.h"
 +#include "critter.h"
@@ -31,30 +34,34 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +#include "game.h"
 +#include "game_sound.h"
 +#include "input.h"
++#include "interpreter.h"
 +#include "item.h"
 +#include "light.h"
 +#include "map.h"
 +#include "mouse.h"
++#include "nuke.h"
 +#include "object.h"
++#include "party_member.h"
 +#include "platform_compat.h"
 +#include "proto.h"
 +#include "proto_types.h"
 +#include "scripts.h"
++#include "svga.h"
 +#include "tile.h"
 +#include "window_manager.h"
 +
 +namespace fallout {
 +
-+// Palette indices from here up glow: lighting leaves them alone and the
-+// palette animates some of them.
-+static constexpr int kGlowStart = 0xE5;
++// The purple the game's art is filled with where other art always hides it.
++static constexpr unsigned char kFiller = 50;
++// The first of the animated colors of slime, monitors and slow fire.
 +static constexpr int kSlime = 229;
 +static constexpr int kMonitors = 233;
 +static constexpr int kFireSlow = 238;
 +
 +// Screen pixels per second squared.
 +static constexpr float kGravity = 700.0f;
-+static constexpr size_t kMaxParticles = 3000;
++static constexpr size_t kMaxParticles = 9000;
 +static constexpr int kPendingCount = 16;
 +static constexpr float kFlashTime = 0.25f;
 +static constexpr float kShakeTime = 0.5f;
@@ -71,6 +78,8 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    // The point that sits on the ground, from the top left.
 +    int anchorX;
 +    int anchorY;
++    // The part of it, one pixel wider all around, that has anything in it.
++    Rect full;
 +    std::vector<unsigned char> data;
 +
 +    const unsigned char* pixel(int frame, int x, int y) const
@@ -82,6 +91,8 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +typedef enum ParticleKind {
 +    // Pixels cut from broken art or the ground.
 +    PARTICLE_PIECE,
++    // A big piece that turns freely.
++    PARTICLE_SLAB,
 +    // A spinning chunk of a single color.
 +    PARTICLE_CHUNK,
 +    PARTICLE_SPARK,
@@ -132,6 +143,16 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    bool dead;
 +    int width;
 +    int height;
++    // A slab: how it lies, how fast it turns and tips over, when the wind
++    // takes it back to ground zero, which is so far from the anchor.
++    float angle;
++    float turn;
++    float tip;
++    float tipping;
++    float suck;
++    float goX;
++    float goY;
++    bool burning;
 +    std::vector<unsigned char> pixels;
 +    // The ground tile, for the draw order.
 +    int tile;
@@ -186,6 +207,8 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    bool beam = true;
 +    // G drops a meteor at the cursor.
 +    bool meteor = true;
++    // K puts a nuclear bomb into the inventory.
++    bool nuke = true;
 +    int wallStrength = 30;
 +    int sceneryStrength = 10;
 +    // Percent of the usual amount of flying debris.
@@ -261,6 +284,9 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +static std::unordered_map<std::string, std::unordered_map<int, RoofDamage>> gDestructRoofs;
 +// A near black that isn't transparent.
 +static unsigned char gDestructDark = 1;
++// The game's colors at each light up to 128, where they are as drawn. In the
++// dark the game's own table turns earth green; here it stays grey.
++static unsigned char gDestructEarth[256][129];
 +static PendingBlast gPending[kPendingCount];
 +static int gPendingNext = 0;
 +
@@ -354,6 +380,137 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +// While set, an explosion breaks as far and as hard as a meteor.
 +static bool gBlastMeteor = false;
 +
++// A nuclear bomb: up to this far, in ground pixels, it leaves bare burnt
++// earth, and up to the next ruins; see nuke.h for ground pixels.
++static constexpr float kNukeBare = 1280.0f;
++static constexpr float kNukeRuins = 1920.0f;
++// Nothing at all is left standing this close to ground zero.
++static constexpr float kNukeCleared = 235.0f;
++// Roofs end at a ragged line around here.
++static constexpr float kNukeRoofs = 1740.0f;
++// The burnt ground reaches this far.
++static constexpr float kNukeGround = 2150.0f;
++// Seconds after the flash: when the player's death is told, and when the
++// last fires go out.
++static constexpr float kNukeDeath = 9.0f;
++static constexpr float kNukeFires = 60.0f;
++// When the blow shakes the picture.
++static constexpr float kNukeShake = 0.46f;
++// How far behind the wave walls come down to their feet.
++static constexpr float kNukeSecond = 150.0f;
++// Where the wave ends.
++static constexpr float kNukeEnd = kNukeRuins + kNukeSecond;
++// How many of the pieces its wind takes back.
++static constexpr float kNukeSuck = 0.06f;
++// The invisible objects that stop the view at a map's edge.
++static constexpr int kScrollBlockPid = 0x500000C;
++// What the game's compiled scripts call to move the player.
++static constexpr int kOpcodeMoveTo = 0x80B6;
++static constexpr int kOpcodeDude = 0x80BF;
++static constexpr int kOpcodeLoadMap = 0x80E4;
++static constexpr int kOpcodeWorldMap = 0x8108;
++static constexpr int kOpcodeMetarule = 0x810B;
++static constexpr uint32_t kMetaruleElevator = 15;
++
++typedef struct NukeFire {
++    int tile;
++    float x;
++    float y;
++    float until;
++} NukeFire;
++
++// What can smoke in the heat before the wave: how high it is, how far from
++// ground zero, and a place on its art.
++typedef struct NukeHot {
++    int tile;
++    float x;
++    float height;
++    float distance;
++} NukeHot;
++
++typedef struct Nuke {
++    bool active;
++    int elevation;
++    int tile;
++    uint32_t seed;
++    float age;
++    // The same without slow motion.
++    float film;
++    // How far everything is already gone, and how far the wave has come for
++    // the player: a save ends the first at once.
++    float reached;
++    float playerReached;
++    // The wave has reached the player, whose death waits for the picture.
++    bool playerHit;
++    int experience;
++    // The sound plays; it stops with the map.
++    bool sounding;
++    bool firesPlaced;
++    // On the map the player leaves: nothing of it is seen, and it passes the
++    // player and the companions by.
++    bool behind;
++    // The wave has changed the map in view: all of it is drawn anew.
++    bool redraw;
++    std::vector<uint16_t> shadows;
++    std::vector<NukeHot> hot;
++    std::vector<NukeFire> fires;
++} Nuke;
++
++static Nuke gNuke;
++
++// The burnt ground of a bomb, drawn anew from this whenever it shows.
++typedef struct NukeScar {
++    int elevation;
++    int tile;
++    uint32_t seed;
++    // Which of the craters, from 1; 0 for none.
++    int crater;
++    // For each of `kNukeShadows` directions, from where to where the ground
++    // was in the shadow of the flash.
++    std::vector<uint16_t> shadows;
++} NukeScar;
++
++static std::unordered_map<std::string, std::vector<NukeScar>> gDestructScars;
++
++// A crater as the picture shows it: a color, 0 where the floor shows, how
++// dark the floor is there, and how much the ground glows at first.
++typedef struct CraterArt {
++    int width;
++    int height;
++    // Ground pixels from the middle to the crest of its rim.
++    int rim;
++    std::vector<unsigned char> planes;
++
++    const unsigned char* plane(int which) const
++    {
++        return planes.data() + (size_t)which * width * height;
++    }
++} CraterArt;
++
++static std::vector<CraterArt> gCraterArts;
++// From when to when the glow at the crater's bottom fades, seconds after the
++// flash.
++static constexpr float kNukeHot = 4.0f;
++static constexpr float kNukeCold = 50.0f;
++
++// A part of the burnt ground: a color, 0 where the floor shows, and there
++// the intensity the floor is drawn at.
++static constexpr int kScarWidth = 256;
++static constexpr int kScarHeight = 128;
++// How many of them a frame draws ahead of the wave.
++static constexpr size_t kScarParts = 6;
++// Fewer rows of burnt ground than this are not worth another thread.
++static constexpr int kScarRows = 64;
++
++typedef struct ScarChunk {
++    std::vector<unsigned char> colors;
++    std::vector<unsigned char> shades;
++} ScarChunk;
++
++static std::unordered_map<uint64_t, ScarChunk> gScarChunks;
++// Scripts may have brought scenery back on a burnt map.
++static bool gNukeSweep = false;
++
 +static const int kBayer[4][4] = {
 +    { 0, 8, 2, 10 },
 +    { 12, 4, 14, 6 },
@@ -369,6 +526,13 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +};
 +
 +static void destructTick();
++static void destructRenderScars(const Rect* rect, int elevation);
++static void destructNukeUpdate();
++static void destructNukeHoldFight();
++static void destructNukeFinish();
++static void destructNukeTellDeath();
++static void destructNukeStop();
++static void destructNukeSweep();
 +
 +static float destructRandom()
 +{
@@ -426,6 +590,7 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +        configGetBool(&config, "wrecked", "test_key", &(gDestructConfig.testKey));
 +        configGetBool(&config, "wrecked", "beam", &(gDestructConfig.beam));
 +        configGetBool(&config, "wrecked", "meteor", &(gDestructConfig.meteor));
++        configGetBool(&config, "wrecked", "nuke", &(gDestructConfig.nuke));
 +        configGetInt(&config, "wrecked", "wall_strength", &(gDestructConfig.wallStrength));
 +        configGetInt(&config, "wrecked", "scenery_strength", &(gDestructConfig.sceneryStrength));
 +        configGetInt(&config, "wrecked", "debris", &(gDestructConfig.debris));
@@ -522,10 +687,56 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +            continue;
 +        }
 +
++        sprite.full = { sprite.width, sprite.height, 0, 0 };
++        for (size_t at = 0; at < size / sprite.channels; at++) {
++            if (sprite.data[(at + 1) * sprite.channels - 1] != 0) {
++                int x = (int)(at % sprite.width);
++                int y = (int)(at / sprite.width % sprite.height);
++                sprite.full.left = std::min(sprite.full.left, x - 1);
++                sprite.full.top = std::min(sprite.full.top, y - 1);
++                sprite.full.right = std::max(sprite.full.right, x + 2);
++                sprite.full.bottom = std::max(sprite.full.bottom, y + 2);
++            }
++        }
++
 +        name[15] = '\0';
 +        gDestructSprites[name] = std::move(sprite);
 +    }
 +
++    fclose(stream);
++}
++
++static void destructLoadCraters()
++{
++    gCraterArts.clear();
++
++    FILE* stream = fopen("wrecked-fallout-2/crater.dat", "rb");
++    if (stream == nullptr) {
++        return;
++    }
++
++    char magic[4];
++    uint32_t count = 0;
++    bool ok = fread(magic, 1, 4, stream) == 4 && memcmp(magic, "CRT1", 4) == 0 && fread(&count, 4, 1, stream) == 1;
++    for (uint32_t index = 0; ok && index < count; index++) {
++        uint16_t header[3];
++        uint32_t size;
++        ok = fread(header, 2, 3, stream) == 3 && fread(&size, 4, 1, stream) == 1 && header[0] <= 2048 && header[1] <= 2048 && size < (1u << 24);
++        if (!ok) {
++            break;
++        }
++        std::vector<unsigned char> packed(size);
++        CraterArt art;
++        art.width = header[0];
++        art.height = header[1];
++        art.rim = header[2];
++        art.planes.resize((size_t)art.width * art.height * 3);
++        uLongf length = art.planes.size();
++        ok = fread(packed.data(), 1, size, stream) == size && uncompress(art.planes.data(), &length, packed.data(), size) == Z_OK && length == art.planes.size();
++        if (ok) {
++            gCraterArts.push_back(std::move(art));
++        }
++    }
 +    fclose(stream);
 +}
 +
@@ -612,6 +823,16 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    }
 +
 +    gDestructDark = destructNearest(8, 8, 8);
++    for (int color = 0; color < 256; color++) {
++        for (int light = 0; light <= 128; light++) {
++            unsigned char lit = intensityColorTable[color][light];
++            int r;
++            int g;
++            int b;
++            destructColorRgb(lit, &r, &g, &b);
++            gDestructEarth[color][light] = light < 128 && g > std::max(r, b) && g < 32 ? gDestructDark : lit;
++        }
++    }
 +    gDestructColorsReady = true;
 +}
 +
@@ -799,7 +1020,8 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +static void destructAddDecal(Decal&& decal)
 +{
 +    std::vector<Decal>* decals = destructCurrentDecals();
-+    if (decals == nullptr || gDestructConfig.maxDecals == 0) {
++    // Nothing lies in the air over a bomb's crater.
++    if (decals == nullptr || gDestructConfig.maxDecals == 0 || destructInCrater(decal.tile, decal.elevation)) {
 +        return;
 +    }
 +
@@ -852,6 +1074,8 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    if (!gDestructInitialized || gDestructBuffer == nullptr) {
 +        return;
 +    }
++
++    destructRenderScars(rect, elevation);
 +
 +    auto it = gDestructDecals.find(gDestructMap);
 +    if (it == gDestructDecals.end()) {
@@ -966,6 +1190,14 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +        rect->bottom = top;
 +        return true;
 +    }
++    case PARTICLE_SLAB: {
++        int reach = (int)(hypotf((float)particle.width, (float)particle.height) / 2.0f) + 1;
++        rect->left = groundX - reach;
++        rect->right = groundX + reach;
++        rect->top = top - reach;
++        rect->bottom = top + reach;
++        return true;
++    }
 +    case PARTICLE_CHUNK:
 +        rect->left = groundX - particle.sprite->anchorX;
 +        rect->top = top - particle.sprite->anchorY;
@@ -1033,11 +1265,67 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    }
 +}
 +
-+static inline int destructBilinear(int a, int b, int c, int d, int weightX, int weightY)
++// The first and the last channel of a sprite between four of its pixels: the
++// first in the low half of the number, the last in the high half.
++static inline unsigned destructBlendPixels(const unsigned char* top, const unsigned char* bottom, const SampleStep& column, int last, int weightY)
 +{
-+    int top = a * (256 - weightX) + b * weightX;
-+    int bottom = c * (256 - weightX) + d * weightX;
-+    return (top * (256 - weightY) + bottom * weightY) >> 16;
++    auto pair = [last](const unsigned char* pixel) { return pixel[0] | (unsigned)pixel[last] << 16; };
++    unsigned a = pair(top + column.first);
++    unsigned b = pair(top + column.second);
++    unsigned c = pair(bottom + column.first);
++    unsigned d = pair(bottom + column.second);
++    if ((a | b | c | d) >> 16 == 0) {
++        return 0;
++    }
++    unsigned upper = ((a * (256 - column.weight) + b * column.weight) >> 8) & 0xFF00FF;
++    unsigned lower = ((c * (256 - column.weight) + d * column.weight) >> 8) & 0xFF00FF;
++    return ((upper * (256 - weightY) + lower * weightY) >> 8) & 0xFF00FF;
++}
++
++// How a slab is turned: the cosine and the sine of its angle, and how far its
++// height shrinks as it tips.
++typedef struct SlabPose {
++    float c;
++    float n;
++    float squash;
++} SlabPose;
++
++static SlabPose destructSlabPose(const Particle& particle)
++{
++    float squash = cosf(particle.tip);
++    return { cosf(particle.angle), sinf(particle.angle), squash < 0.0f ? std::min(squash, -0.18f) : std::max(squash, 0.18f) };
++}
++
++// The pixel of a slab at `dx`, `dy` from its middle.
++static inline unsigned char destructSlabPixel(const Particle& particle, const SlabPose& pose, float dx, float dy)
++{
++    int u = (int)floorf(dx * pose.c + dy * pose.n + particle.width * 0.5f);
++    int v = (int)floorf((dy * pose.c - dx * pose.n) / pose.squash + particle.height * 0.5f);
++    return u < 0 || v < 0 || u >= particle.width || v >= particle.height ? 0 : particle.pixels[(size_t)v * particle.width + u];
++}
++
++// Narrows `from` to `to`, distances from a slab's middle, to where
++// `dx * slope + shift` stays within `reach` of 0, give or take a pixel.
++static void destructSlabSpan(float slope, float shift, float reach, float* from, float* to)
++{
++    if (fabsf(slope) < 0.001f) {
++        return;
++    }
++    float one = (-reach - shift) / slope;
++    float other = (reach - shift) / slope;
++    *from = std::max(*from, floorf(std::min(one, other)) - 1.0f);
++    *to = std::min(*to, ceilf(std::max(one, other)) + 1.0f);
++}
++
++// Leaves out the empty edges of a sprite drawn as big as `at`.
++static void destructClipEmpty(const DestructSprite& sprite, const Rect& at, Rect* clipped)
++{
++    float across = (float)(at.right - at.left + 1) / sprite.width;
++    float down = (float)(at.bottom - at.top + 1) / sprite.height;
++    clipped->left = std::max(clipped->left, at.left + (int)floorf(sprite.full.left * across) - 1);
++    clipped->right = std::min(clipped->right, at.left + (int)ceilf(sprite.full.right * across) + 1);
++    clipped->top = std::max(clipped->top, at.top + (int)floorf(sprite.full.top * down) - 1);
++    clipped->bottom = std::min(clipped->bottom, at.top + (int)ceilf(sprite.full.bottom * down) + 1);
 +}
 +
 +static void destructDrawParticle(const Particle& particle, Rect* rect, int light)
@@ -1061,6 +1349,38 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +                        color = intensityColorTable[color][glint];
 +                    }
 +                    dest[x] = destructLit(color, light);
++                }
++            }
++        }
++        break;
++    }
++    case PARTICLE_SLAB: {
++        if (particle.suck > 0.0f && particle.age > particle.suck) {
++            break;
++        }
++        int middleX = (particleRect.left + particleRect.right) / 2;
++        int middleY = (particleRect.top + particleRect.bottom) / 2;
++        int level = std::clamp((int)(128.0f * (0.62f + 0.5f * fabsf(cosf(particle.tip)))), 0, 160);
++        SlabPose pose = destructSlabPose(particle);
++        for (int y = clipped.top; y <= clipped.bottom; y++) {
++            unsigned char* dest = gDestructBuffer + y * gDestructPitch;
++            float dy = (float)(y - middleY);
++            float from = (float)(clipped.left - middleX);
++            float to = (float)(clipped.right - middleX);
++            destructSlabSpan(pose.c, dy * pose.n, particle.width * 0.5f, &from, &to);
++            destructSlabSpan(-pose.n, dy * pose.c, particle.height * 0.5f * fabsf(pose.squash), &from, &to);
++            // In steps of 1/65536 of a pixel.
++            int u = (int)((from * pose.c + dy * pose.n + particle.width * 0.5f) * 65536.0f);
++            int v = (int)(((dy * pose.c - from * pose.n) / pose.squash + particle.height * 0.5f) * 65536.0f);
++            const int stepU = (int)(pose.c * 65536.0f);
++            const int stepV = (int)(-pose.n / pose.squash * 65536.0f);
++            for (int x = middleX + (int)from; x <= middleX + (int)to; x++, u += stepU, v += stepV) {
++                if ((unsigned)(u >> 16) >= (unsigned)particle.width || (unsigned)(v >> 16) >= (unsigned)particle.height) {
++                    continue;
++                }
++                unsigned char color = particle.pixels[(size_t)(v >> 16) * particle.width + (u >> 16)];
++                if (color != 0) {
++                    dest[x] = destructLit(color < kGlowStart ? intensityColorTable[color][level] : color, light);
 +                }
 +            }
 +        }
@@ -1111,6 +1431,10 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +        float fade = std::min(1.0f, 2.2f * heat);
 +        const unsigned char* ramp = gDestructRamp[particle.blast];
 +        int last = sprite->channels - 1;
++        destructClipEmpty(*sprite, particleRect, &clipped);
++        if (clipped.left > clipped.right || clipped.top > clipped.bottom) {
++            break;
++        }
 +        static std::vector<SampleStep> columns;
 +        static std::vector<SampleStep> rows;
 +        destructSampleSteps(clipped.left, clipped.right, particleRect.left, width, sprite->width, sprite->channels, &columns);
@@ -1123,13 +1447,12 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +            const unsigned char* top = pixels + row.first;
 +            const unsigned char* bottom = pixels + row.second;
 +            for (int x = clipped.left; x <= clipped.right; x++) {
-+                const SampleStep& column = columns[x - clipped.left];
-+                int alpha = destructBilinear(top[column.first + last], top[column.second + last], bottom[column.first + last], bottom[column.second + last], column.weight, row.weight);
-+                alpha = alpha * fadeScale >> 8;
++                unsigned both = destructBlendPixels(top, bottom, columns[x - clipped.left], last, row.weight);
++                int alpha = (both >> 16) * fadeScale >> 8;
 +                if (alpha <= 8) {
 +                    continue;
 +                }
-+                int shade = destructBilinear(top[column.first], top[column.second], bottom[column.first], bottom[column.second], column.weight, row.weight);
++                int shade = both & 0xFF;
 +                float glow = std::clamp(heat * (0.35f + 0.9f * shade / 255.0f), 0.0f, 1.0f);
 +                unsigned char color = ramp[(int)(glow * 31.0f)];
 +                if (alpha >= 200) {
@@ -1167,7 +1490,14 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +        destructColorRgb(particle.color, &baseR, &baseG, &baseB);
 +        // Smoke takes the light of where it is.
 +        int lightScale = std::max(light, 40);
++        baseR = baseR * lightScale;
++        baseG = baseG * lightScale;
++        baseB = baseB * lightScale;
 +        int last = sprite->channels - 1;
++        destructClipEmpty(*sprite, particleRect, &clipped);
++        if (clipped.left > clipped.right || clipped.top > clipped.bottom) {
++            break;
++        }
 +        static std::vector<SampleStep> columns;
 +        static std::vector<SampleStep> rows;
 +        destructSampleSteps(clipped.left, clipped.right, particleRect.left, width, sprite->width, sprite->channels, &columns);
@@ -1179,23 +1509,21 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +            const unsigned char* top = pixels + row.first;
 +            const unsigned char* bottom = pixels + row.second;
 +            for (int x = clipped.left; x <= clipped.right; x++) {
-+                const SampleStep& column = columns[x - clipped.left];
-+                int alpha = destructBilinear(top[column.first + last], top[column.second + last], bottom[column.first + last], bottom[column.second + last], column.weight, row.weight);
-+                alpha = alpha * opacity >> 8;
++                unsigned both = destructBlendPixels(top, bottom, columns[x - clipped.left], last, row.weight);
++                int alpha = (both >> 16) * opacity >> 8;
 +                if (alpha <= 4) {
 +                    continue;
 +                }
-+                int shade = destructBilinear(top[column.first], top[column.second], bottom[column.first], bottom[column.second], column.weight, row.weight);
-+                shade = (90 + shade) * lightScale / 128;
-+                int r = baseR * shade >> 8;
-+                int g = baseG * shade >> 8;
-+                int b = baseB * shade >> 8;
-+                int underR = (_cmap[dest[x] * 3] >> 1) * 8;
-+                int underG = (_cmap[dest[x] * 3 + 1] >> 1) * 8;
-+                int underB = (_cmap[dest[x] * 3 + 2] >> 1) * 8;
-+                dest[x] = destructColor(underR + (r - underR) * alpha / 255,
-+                    underG + (g - underG) * alpha / 255,
-+                    underB + (b - underB) * alpha / 255);
++                // From here in 256ths.
++                alpha += alpha >> 7;
++                int shade = 90 + (both & 0xFF);
++                const unsigned char* under = _cmap + dest[x] * 3;
++                int underR = (under[0] >> 1) * 8;
++                int underG = (under[1] >> 1) * 8;
++                int underB = (under[2] >> 1) * 8;
++                dest[x] = destructColor(underR + (((baseR * shade >> 15) - underR) * alpha >> 8),
++                    underG + (((baseG * shade >> 15) - underG) * alpha >> 8),
++                    underB + (((baseB * shade >> 15) - underB) * alpha >> 8));
 +            }
 +        }
 +        break;
@@ -1322,11 +1650,17 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    }
 +}
 +
++static void destructShakeAt(float amplitude, float time, int* x, int* y)
++{
++    *x = (int)lroundf(amplitude * sinf(time * 71.0f));
++    *y = (int)lroundf(amplitude * 0.6f * cosf(time * 57.0f));
++}
++
 +void destructShakeOffset(int* x, int* y)
 +{
 +    *x = 0;
 +    *y = 0;
-+    if (gShakeAmplitude <= 0.0f) {
++    if (gShakeAmplitude <= 0.0f || destructLayerShown()) {
 +        return;
 +    }
 +
@@ -1337,8 +1671,7 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    }
 +
 +    float amplitude = gShakeAmplitude * (1.0f - t / kShakeTime) * (1.0f - t / kShakeTime);
-+    *x = (int)lroundf(amplitude * sinf(t * 71.0f));
-+    *y = (int)lroundf(amplitude * 0.6f * cosf(t * 57.0f));
++    destructShakeAt(amplitude, t, x, y);
 +}
 +
 +static Particle destructNewParticle(ParticleKind kind, int anchor, int elevation)
@@ -1370,6 +1703,8 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    particle.dead = false;
 +    particle.width = 0;
 +    particle.height = 0;
++    particle.angle = particle.turn = particle.tip = particle.tipping = particle.suck = particle.goX = particle.goY = 0.0f;
++    particle.burning = false;
 +    particle.tile = anchor;
 +    particle.hasDrawn = false;
 +    return particle;
@@ -1646,6 +1981,9 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    gDamageIndexDirty = false;
 +}
 +
++// The damage of the object, new when there is none for this art.
++static Damage* destructDamageOf(Object* object, const DestructFrame& frame);
++
 +static Damage* destructFindDamage(Object* object)
 +{
 +    if (destructCurrentDamage() == nullptr) {
@@ -1656,17 +1994,48 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    return it != gDamageIndex.end() ? &((*destructCurrentDamage())[it->second]) : nullptr;
 +}
 +
++static void destructForgetDamage(Object* object);
++
++static Damage* destructDamageOf(Object* object, const DestructFrame& frame)
++{
++    Damage* damage = destructFindDamage(object);
++    if (damage == nullptr || damage->width != frame.width || damage->height != frame.height) {
++        if (damage != nullptr) {
++            destructForgetDamage(object);
++        }
++        std::vector<Damage>& list = gDestructDamage[gDestructMap];
++        Damage fresh;
++        fresh.elevation = object->elevation;
++        fresh.tile = object->tile;
++        fresh.fid = object->fid;
++        fresh.width = frame.width;
++        fresh.height = frame.height;
++        fresh.mask.assign((size_t)frame.width * frame.height, 0);
++        fresh.frame = -1;
++        fresh.rotation = -1;
++        list.push_back(std::move(fresh));
++        if (!gDamageIndexDirty) {
++            gDamageIndex[destructDamageKey(object->elevation, object->tile, object->fid)] = list.size() - 1;
++        }
++        damage = &(list.back());
++    }
++    return damage;
++}
++
 +static void destructForgetDamage(Object* object)
 +{
-+    std::vector<Damage>* list = destructCurrentDamage();
-+    if (list == nullptr) {
++    Damage* damage = destructFindDamage(object);
++    if (damage == nullptr) {
 +        return;
 +    }
-+    list->erase(std::remove_if(list->begin(), list->end(), [object](const Damage& damage) {
-+        return damage.elevation == object->elevation && damage.tile == object->tile && damage.fid == object->fid;
-+    }),
-+        list->end());
-+    gDamageIndexDirty = true;
++    // The last one takes its place.
++    std::vector<Damage>& list = *destructCurrentDamage();
++    gDamageIndex.erase(destructDamageKey(object->elevation, object->tile, object->fid));
++    if (damage != &(list.back())) {
++        *damage = std::move(list.back());
++        gDamageIndex[destructDamageKey(damage->elevation, damage->tile, damage->fid)] = damage - list.data();
++    }
++    list.pop_back();
 +}
 +
 +const unsigned char* destructDamagedFrame(Object* object, const unsigned char* data, int width, int height)
@@ -1702,6 +2071,16 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    return damage->pixels.data();
 +}
 +
++static inline float destructNoiseCorner(int x, int y, int seed)
++{
++    return (destructHash(x * 31 + seed, y * 17 - seed) & 0xFFFF) / 65535.0f;
++}
++
++static inline float destructEase(float part)
++{
++    return part * part * (3 - 2 * part);
++}
++
 +// Smooth noise in 0..1 with features about `size` pixels across.
 +static float destructNoise(float x, float y, float size, int seed)
 +{
@@ -1709,16 +2088,40 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    y /= size;
 +    int left = (int)floorf(x);
 +    int top = (int)floorf(y);
-+    float fx = x - left;
-+    float fy = y - top;
-+    fx = fx * fx * (3 - 2 * fx);
-+    fy = fy * fy * (3 - 2 * fy);
++    float fx = destructEase(x - left);
++    float fy = destructEase(y - top);
 +    auto value = [seed](int cx, int cy) {
-+        return (destructHash(cx * 31 + seed, cy * 17 - seed) & 0xFFFF) / 65535.0f;
++        return destructNoiseCorner(cx, cy, seed);
 +    };
 +    float a = value(left, top) + (value(left + 1, top) - value(left, top)) * fx;
 +    float b = value(left, top + 1) + (value(left + 1, top + 1) - value(left, top + 1)) * fx;
 +    return a + (b - a) * fy;
++}
++
++// `destructNoise` for a row of `count` pixels that starts at `x`, `y`.
++static void destructNoiseRow(int x, int y, float size, int seed, int count, std::vector<float>* row)
++{
++    row->resize(count);
++    float down = y / size;
++    int top = (int)floorf(down);
++    float fy = destructEase(down - top);
++    int left = INT32_MIN;
++    float corners[4];
++    for (int step = 0; step < count; step++) {
++        float along = (x + step) / size;
++        int cell = (int)floorf(along);
++        if (cell != left) {
++            left = cell;
++            corners[0] = destructNoiseCorner(left, top, seed);
++            corners[1] = destructNoiseCorner(left + 1, top, seed);
++            corners[2] = destructNoiseCorner(left, top + 1, seed);
++            corners[3] = destructNoiseCorner(left + 1, top + 1, seed);
++        }
++        float fx = destructEase(along - left);
++        float a = corners[0] + (corners[1] - corners[0]) * fx;
++        float b = corners[2] + (corners[3] - corners[2]) * fx;
++        (*row)[step] = a + (b - a) * fy;
++    }
 +}
 +
 +// Marks in `reached` what hangs together, 8 ways, with what `reached`
@@ -1760,33 +2163,16 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +// Takes a ragged bite out of the object around `blastX`, `blastY` (screen),
 +// soots what is left near it and lights the bite's edges. `collapse` also
 +// brings down what stands above a ragged line near the foot, as wide as the
-+// bite, so that a hole runs across wall pieces without seams. `removed` gets
-+// the art that came off; returns the share of the art still standing.
-+static float destructDamageObject(Object* object, const DestructFrame& frame, float blastX, float blastY, float radius, bool remove, bool collapse, DestructMaterial material, DestructFrame* removed)
++// bite, so that a hole runs across wall pieces without seams; `stub` makes
++// the foot it leaves higher and more uneven. `removed` gets the art that came
++// off; returns the share of the art still standing.
++static float destructDamageObject(Object* object, const DestructFrame& frame, float blastX, float blastY, float radius, bool remove, bool collapse, DestructMaterial material, DestructFrame* removed, float stub = 0.0f)
 +{
 +#ifdef WRECKED_TEST
 +    gDebugNearest = 1e9f;
 +#endif
 +    bool wall = FID_TYPE(object->fid) == OBJ_TYPE_WALL || frame.height > 56;
-+    Damage* damage = destructFindDamage(object);
-+    if (damage == nullptr || damage->width != frame.width || damage->height != frame.height) {
-+        if (damage != nullptr) {
-+            destructForgetDamage(object);
-+        }
-+        std::vector<Damage>& list = gDestructDamage[gDestructMap];
-+        Damage fresh;
-+        fresh.elevation = object->elevation;
-+        fresh.tile = object->tile;
-+        fresh.fid = object->fid;
-+        fresh.width = frame.width;
-+        fresh.height = frame.height;
-+        fresh.mask.assign((size_t)frame.width * frame.height, 0);
-+        fresh.frame = -1;
-+        fresh.rotation = -1;
-+        list.push_back(std::move(fresh));
-+        gDamageIndexDirty = true;
-+        damage = &(list.back());
-+    }
++    Damage* damage = destructDamageOf(object, frame);
 +
 +    int seed = object->tile * 7 + object->fid;
 +    int width = frame.width;
@@ -1847,6 +2233,9 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +                // neighbouring pieces break along one line.
 +                float side = fabsf(screenX - blastX) / (radius * 1.25f * (0.7f + 0.5f * destructNoise(0.0f, screenY, 6.0f, 11) + 0.3f * destructNoise(0.0f, screenY, 1.5f, 12)));
 +                float keep = 7.0f + 16.0f * destructNoise(screenX, 0.0f, 9.0f, 13) + 3.0f * destructNoise(screenX, 0.0f, 2.0f, 14);
++                if (stub > 0.0f) {
++                    keep += stub * std::max(0.0f, destructNoise(screenX, 0.0f, 34.0f, 17) - 0.35f) * 1.5f;
++                }
 +                gone = gone || (side < 1.0f && (!footed || y < foot[x] - (int)keep));
 +            }
 +
@@ -2906,11 +3295,11 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +        }
 +    }
 +
-+    if (gDestructConfig.flash) {
++    if (gDestructConfig.flash && !destructLayerShown()) {
 +        destructStartFlash(tile, elevation, 0.0f, 45.0f + 30.0f * power, &dirty, &anyDirty);
 +    }
 +
-+    if (gDestructConfig.shake && blast != DESTRUCT_BLAST_EMP) {
++    if (gDestructConfig.shake && blast != DESTRUCT_BLAST_EMP && !destructLayerShown()) {
 +        gShakeStart = SDL_GetTicks();
 +        gShakeAmplitude = 1.5f + 2.5f * power;
 +    }
@@ -3101,8 +3490,21 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    return result;
 +}
 +
++bool destructIsEnabled()
++{
++    return gDestructConfig.enabled;
++}
++
++bool destructNukeAllowed()
++{
++    return gDestructConfig.enabled && gDestructConfig.nuke;
++}
++
 +void destructGameUpdate()
 +{
++    destructNukeUpdate();
++    destructNukeHoldFight();
++
 +    // The game's explosion enables the interface when it ends, so none while
 +    // the game has it off: during an attack, another explosion or a scene.
 +    bool uiFree = !gameUiIsDisabled();
@@ -3160,6 +3562,17 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +#endif
 +        }
 +    }
++}
++
++void destructCombatUpdate()
++{
++    destructNukeUpdate();
++    destructNukeHoldFight();
++}
++
++bool destructPlayerDying()
++{
++    return gNuke.active && (gNuke.playerHit || critterIsDead(gDude));
 +}
 +
 +static inline void destructBlend(unsigned char* dest, int r, int g, int b, int alpha)
@@ -3822,7 +4235,7 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +static void destructSettle(Particle* particle)
 +{
 +    particle->dead = true;
-+    if (!particle->keep || (particle->kind != PARTICLE_PIECE && particle->kind != PARTICLE_CHUNK) || particle->tile == -1) {
++    if (!particle->keep || (particle->kind != PARTICLE_PIECE && particle->kind != PARTICLE_CHUNK && particle->kind != PARTICLE_SLAB) || particle->tile == -1) {
 +        return;
 +    }
 +
@@ -3844,7 +4257,23 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    debris.width = rect.right - rect.left + 1;
 +    debris.height = rect.bottom - rect.top + 1;
 +    debris.resolved = nullptr;
-+    if (particle->kind == PARTICLE_PIECE) {
++    if (particle->kind == PARTICLE_SLAB) {
++        // Flat on the ground, charred.
++        particle->tip = 1.05f;
++        SlabPose pose = destructSlabPose(*particle);
++        debris.pixels.assign((size_t)debris.width * debris.height, 0);
++        for (int y = 0; y < debris.height; y++) {
++            for (int x = 0; x < debris.width; x++) {
++                auto at = [&](int ax, int ay) { return destructSlabPixel(*particle, pose, (float)(ax - debris.width / 2), (float)(ay - debris.height / 2)); };
++                unsigned char color = at(x, y);
++                if (color != 0 && color < kGlowStart) {
++                    int level = at(x, y - 1) == 0 ? 138 : (at(x, y + 1) == 0 ? 40 : 90);
++                    color = std::max((unsigned char)1, intensityColorTable[color][level]);
++                }
++                debris.pixels[(size_t)y * debris.width + x] = color;
++            }
++        }
++    } else if (particle->kind == PARTICLE_PIECE) {
 +        // Lying down it shows half its height, in the shade of the ground.
 +        int width;
 +        int height;
@@ -3899,6 +4328,54 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    particle->age += dt;
 +
 +    switch (particle->kind) {
++    case PARTICLE_SLAB: {
++        particle->angle += particle->turn * dt;
++        particle->tip += particle->tipping * dt;
++        if (particle->suck > 0.0f && particle->age > particle->suck) {
++            // Back to ground zero, around it and up.
++            float east = particle->x - particle->goX;
++            float south = (particle->y - particle->goY) * 2.0f;
++            float distance = std::max(1.0f, hypotf(east, south));
++            float drag = std::max(0.0f, 1.0f - 1.5f * dt);
++            float wind = cloudWind();
++            float pull = distance > 46.0f * wind ? 900.0f : -300.0f;
++            particle->vx = (particle->vx - (east / distance * pull + south / distance * 620.0f) * dt) * drag;
++            particle->vy = (particle->vy - (south / distance * pull - east / distance * 620.0f) * 0.5f * dt) * drag;
++            particle->vz = particle->vz * drag + 560.0f * wind * std::clamp(1.25f - distance / (420.0f * wind), 0.12f, 1.0f) * dt;
++            if (particle->z > 430.0f * wind || particle->age > 8.0f) {
++                particle->dead = true;
++                return;
++            }
++        } else {
++            particle->vz -= kGravity * 0.72f * dt;
++        }
++        particle->x += particle->vx * dt;
++        particle->y += particle->vy * dt;
++        particle->z = particle->z + particle->vz * dt;
++        if (particle->burning && destructBetween(0.0f, 1.0f) < dt * 26.0f) {
++            destructSmoke(particle->anchor, particle->elevation, particle->x, particle->y, particle->z, gDestructDark, 0.55f, 0.16f, 0.0f, destructBetween(0.5f, 1.0f));
++        }
++        if (particle->z <= 0.0f && (particle->suck <= 0.0f || particle->age < particle->suck)) {
++            particle->z = 0.0f;
++            if (particle->vz < -120.0f) {
++                particle->vz *= -0.22f;
++                particle->vx *= 0.45f;
++                particle->vy *= 0.45f;
++                particle->turn *= 0.5f;
++                particle->tipping *= 0.5f;
++            } else {
++                destructSettle(particle);
++                return;
++            }
++        }
++        int tile = destructParticleTile(*particle);
++        if (tile == -1) {
++            particle->dead = true;
++            return;
++        }
++        particle->tile = tile;
++        break;
++    }
 +    case PARTICLE_PIECE:
 +    case PARTICLE_CHUNK: {
 +        float oldX = particle->x;
@@ -4029,6 +4506,1664 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    }
 +}
 +
++// How far `tile` is from ground zero at `centerX`, `centerY`, in ground pixels.
++static float destructNukeDistance(int tile, int elevation, int centerX, int centerY)
++{
++    int x;
++    int y;
++    if (!destructTileCenter(tile, elevation, &x, &y)) {
++        return 1e9f;
++    }
++    return hypotf((float)(x - centerX), (float)(y - centerY) * 2.0f);
++}
++
++static const std::vector<NukeScar>* destructCurrentScars()
++{
++    auto it = gDestructScars.find(gDestructMap);
++    return it != gDestructScars.end() ? &(it->second) : nullptr;
++}
++
++// Whether the bomb that goes off now leaves this ground.
++static bool destructIsNew(const NukeScar& scar)
++{
++    return gNuke.active && gNuke.tile == scar.tile && gNuke.elevation == scar.elevation && gNuke.seed == scar.seed;
++}
++
++static const CraterArt* destructCraterOf(const NukeScar& scar)
++{
++    return scar.crater > 0 && scar.crater <= (int)gCraterArts.size() ? &(gCraterArts[scar.crater - 1]) : nullptr;
++}
++
++bool destructInCrater(int tile, int elevation)
++{
++    const std::vector<NukeScar>* scars = destructCurrentScars();
++    if (scars == nullptr) {
++        return false;
++    }
++    for (const NukeScar& scar : *scars) {
++        const CraterArt* art = destructCraterOf(scar);
++        int centerX;
++        int centerY;
++        if (art != nullptr && scar.elevation == elevation && destructTileCenter(scar.tile, elevation, &centerX, &centerY)
++            && destructNukeDistance(tile, elevation, centerX, centerY) < art->rim) {
++            return true;
++        }
++    }
++    return false;
++}
++
++// Whether this place on the screen is in a crater.
++static bool destructCraterAt(int x, int y, int elevation)
++{
++    int tile = tileFromScreenXY(x, y, elevation);
++    return tile != -1 && destructInCrater(tile, elevation);
++}
++
++bool destructKeepsOut(Object* object)
++{
++    const std::vector<NukeScar>* scars = destructCurrentScars();
++    return scars != nullptr && std::any_of(scars->begin(), scars->end(), [&](const NukeScar& scar) {
++        return scar.elevation == object->elevation && destructCraterOf(scar) != nullptr;
++    }) && !destructInCrater(object->tile, object->elevation);
++}
++
++// Whether the ground `east`, `south` of ground zero was behind something when
++// the flash burnt it: 0 to 1.
++static float destructScarShadow(const NukeScar& scar, float east, float south, float distance)
++{
++    int turn = (int)nukeTurn(east, south);
++    const uint16_t* shadow = scar.shadows.data() + 2 * (turn & (kNukeShadows - 1));
++    if (shadow[0] == 0) {
++        return 0.0f;
++    }
++    float length = std::min(240.0f, (shadow[1] - shadow[0]) * 0.5f);
++    float along = (distance - shadow[0]) / length;
++    if (along <= 0.0f || along >= 1.0f) {
++        return 0.0f;
++    }
++    return std::min(1.0f, along * 12.0f) * (1.0f - along * along);
++}
++
++// The burnt ground at one place.
++typedef struct ScarPoint {
++    float distance;
++    float broad;
++    float patches;
++    float fine;
++    float rays;
++} ScarPoint;
++
++static ScarPoint destructScarPoint(float east, float south, float offset)
++{
++    ScarPoint point;
++    float distance = hypotf(east, south);
++    // Turned, so that the noise does not run along the picture.
++    float along = east * 0.8f - south * 0.6f + offset;
++    float across = east * 0.6f + south * 0.8f;
++    point.distance = distance;
++    point.broad = nukeNoise(along * 0.45f, across * 0.45f);
++    point.patches = nukeNoise(along * 0.9f + 77.0f, across * 0.9f + 31.0f);
++    point.fine = nukeNoise(along * 2.6f + 11.0f, across * 2.6f + 201.0f);
++    // Ridges the blast drew away from ground zero.
++    float turn = atan2f(south, east) / 6.2831853f;
++    point.rays = nukeNoise(turn * 2048.0f + 0.02f * distance + offset, distance * 0.05f);
++    return point;
++}
++
++// The burnt ground around ground zero, one part: `left`, `top` from there.
++static void destructDrawScar(const NukeScar& scar, int left, int top, ScarChunk* chunk)
++{
++    chunk->colors.assign((size_t)kScarWidth * kScarHeight, 0);
++    chunk->shades.assign((size_t)kScarWidth * kScarHeight, 128);
++    // Each bomb burns its own pattern.
++    float offset = (float)(scar.seed % 4096);
++
++    for (int row = 0; row < kScarHeight; row++) {
++        float south = (top + row) * 2.0f;
++        for (int column = 0; column < kScarWidth; column++) {
++            float east = (float)(left + column);
++            const ScarPoint point = destructScarPoint(east, south, offset);
++            float distance = point.distance;
++            if (distance > kNukeGround) {
++                continue;
++            }
++            size_t index = (size_t)row * kScarWidth + column;
++            float dither = kBayer[row & 3][column & 3] - 7.5f;
++
++            // The floor stays, burnt: how dark, in steps the size of the
++            // game's own pixels.
++            float close = 1.0f - nukeSmooth(230.0f, 1250.0f, distance);
++            float streaks = point.rays * nukeSmooth(150.0f, 330.0f, distance) * (1.0f - 0.7f * nukeSmooth(700.0f, 1500.0f, distance));
++            float mottle = 0.55f * point.patches + 0.35f * point.broad + 0.30f * point.fine + 0.55f * streaks;
++            float level = 104.0f - 24.0f * close + (17.0f + 6.0f * close) * mottle;
++            level += (128.0f - level) * nukeSmooth(1500.0f, kNukeGround, distance + 90.0f * point.patches);
++            float shadow = destructScarShadow(scar, east, south, distance) * nukeSmooth(200.0f, 420.0f, distance);
++            level += 26.0f * shadow;
++            float crack = nukeCrack(east, south, offset);
++            if (crack > 0.55f) {
++                level = 14.0f;
++            }
++            chunk->shades[index] = (unsigned char)std::clamp((int)(level + dither * 1.1f), crack > 0.55f ? 14 : 52, 128);
++            // Charred, or with its own color left in patches.
++            float char_ = close + 0.42f - 0.30f * mottle - 0.5f * shadow;
++            chunk->colors[index] = char_ + dither * 0.03f > 0.5f ? 1 : 0;
++        }
++    }
++}
++
++// Which part of the burnt ground so many pixels from ground zero is in.
++static int destructChunk(int offset, int size)
++{
++    return (offset + 1024 * size) / size - 1024;
++}
++
++static uint64_t destructChunkKey(size_t scar, int column, int row)
++{
++    return ((uint64_t)scar << 40) | ((uint64_t)(column + 1024) << 20) | (uint64_t)(row + 1024);
++}
++
++// The crater over the burnt floor, never where there is no floor. `heat`: 1
++// when it is new, 0 when it is cold.
++static void destructDrawCrater(const CraterArt& art, int centerX, int centerY, const Rect* rect, int light, float heat)
++{
++    Rect area = { centerX - art.width / 2, centerY - art.height / 2, centerX - art.width / 2 + art.width - 1, centerY - art.height / 2 + art.height - 1 };
++    Rect shown;
++    if (!destructClip(&area, rect, &shown)) {
++        return;
++    }
++    for (int y = shown.top; y <= shown.bottom; y++) {
++        size_t row = (size_t)(y - area.top) * art.width;
++        const unsigned char* colors = art.plane(0) + row;
++        const unsigned char* shades = art.plane(1) + row;
++        const unsigned char* heats = art.plane(2) + row;
++        unsigned char* dest = gDestructBuffer + y * gDestructPitch;
++        for (int x = shown.left; x <= shown.right; x++) {
++            int column = x - area.left;
++            if (dest[x] == 0) {
++                continue;
++            }
++            if (colors[column] == 0) {
++                if (shades[column] != 128) {
++                    dest[x] = std::max((unsigned char)1, destructLit(dest[x], shades[column]));
++                }
++                continue;
++            }
++            dest[x] = std::max((unsigned char)1, light <= 128 ? gDestructEarth[colors[column]][light] : destructLit(colors[column], light));
++            if (heat <= 0.0f || heats[column] == 0) {
++                continue;
++            }
++            destructBlend(dest + x, 190, 62, 16, (int)(heats[column] * heat + (kBayer[y & 3][x & 3] - 7.5f) * 2.0f));
++        }
++    }
++}
++
++// Draws parts of a scar into `gScarChunks`, on several threads.
++static void destructDrawScars(const NukeScar& scar, size_t number, const std::vector<std::pair<int, int>>& parts)
++{
++    if (parts.empty()) {
++        return;
++    }
++    destructPrepareColors();
++    std::vector<ScarChunk*> chunks;
++    for (const auto& [column, row] : parts) {
++        chunks.push_back(&gScarChunks[destructChunkKey(number, column, row)]);
++    }
++    nukeSplit((int)parts.size(), 1, [&](int from, int) {
++        destructDrawScar(scar, parts[from].first * kScarWidth, parts[from].second * kScarHeight, chunks[from]);
++    });
++}
++
++// The parts of a scar not drawn yet in `area`, given from ground zero.
++static std::vector<std::pair<int, int>> destructMissingScars(size_t number, const Rect& area)
++{
++    std::vector<std::pair<int, int>> parts;
++    for (int row = destructChunk(area.top, kScarHeight); row <= destructChunk(area.bottom, kScarHeight); row++) {
++        for (int column = destructChunk(area.left, kScarWidth); column <= destructChunk(area.right, kScarWidth); column++) {
++            if (gScarChunks.find(destructChunkKey(number, column, row)) == gScarChunks.end()) {
++                parts.push_back({ column, row });
++            }
++        }
++    }
++    return parts;
++}
++
++// Draws a few parts of the burnt ground in the view before the wave gets
++// there, the nearest first.
++static void destructPrepareScar(int centerX, int centerY)
++{
++    const std::vector<NukeScar>* scars = destructCurrentScars();
++    if (scars == nullptr || !destructIsNew(scars->back())) {
++        return;
++    }
++    size_t number = scars->size() - 1;
++    std::vector<std::pair<int, int>> parts = destructMissingScars(number, { -centerX, -centerY, gDestructWidth - 1 - centerX, gDestructHeight - 1 - centerY });
++    auto distance = [](const std::pair<int, int>& part) {
++        return hypotf((part.first + 0.5f) * kScarWidth, (part.second + 0.5f) * kScarHeight * 2.0f);
++    };
++    parts.erase(std::remove_if(parts.begin(), parts.end(), [&](const std::pair<int, int>& part) {
++        return distance(part) > kNukeGround + kScarWidth;
++    }),
++        parts.end());
++    size_t count = std::min(parts.size(), kScarParts);
++    std::partial_sort(parts.begin(), parts.begin() + count, parts.end(), [&](const std::pair<int, int>& one, const std::pair<int, int>& other) {
++        return distance(one) < distance(other);
++    });
++    parts.resize(count);
++    destructDrawScars(scars->back(), number, parts);
++}
++
++// How far the ground is burnt. While the bomb goes off, only as far as the wave
++// has got, a little behind it so that the dust hides the edge.
++static float destructScarReach(const NukeScar& scar)
++{
++    return destructIsNew(scar) ? std::min(kNukeGround, std::max(gNuke.reached, nukeFront(gNuke.age)) - 60.0f) : kNukeGround;
++}
++
++static void destructRenderScars(const Rect* rect, int elevation)
++{
++    const std::vector<NukeScar>* scars = destructCurrentScars();
++    if (scars == nullptr) {
++        return;
++    }
++    size_t here = std::count_if(scars->begin(), scars->end(), [&](const NukeScar& scar) { return scar.elevation == elevation; });
++    if (here == 0) {
++        return;
++    }
++
++    int light = std::clamp(lightGetAmbientIntensity() / 512, 0, 255);
++    // The floor's colors with most of the color burnt out of them.
++    unsigned char burnt[256];
++    int brightness[256];
++    for (int color = 0; color < 256; color++) {
++        int r;
++        int g;
++        int b;
++        destructColorRgb((unsigned char)color, &r, &g, &b);
++        int grey = (r * 3 + g * 5 + b * 2) / 10;
++        brightness[color] = grey;
++        burnt[color] = color == 0 || color >= kGlowStart ? (unsigned char)color : destructColor((r + grey * 3) / 4 * 22 / 20 + 12, (g + grey * 3) / 4 * 19 / 20 + 10, (b + grey * 3) / 4 * 17 / 20 + 8);
++    }
++
++    // Filler is dark, at any light the floor is drawn in. Its faintest shades are
++    // also in ordinary floors and burn like them.
++    bool filler[256] = {};
++    for (int level = 0; level <= 128; level++) {
++        unsigned char color = intensityColorTable[kFiller][level];
++        int r;
++        int g;
++        int b;
++        destructColorRgb(color, &r, &g, &b);
++        filler[color] = r * 2 > g * 5 && b * 2 > g * 5;
++    }
++
++    // Where several bombs burnt the same ground, it is as dark as the darkest of
++    // them leaves it: each burns the bare floor kept here.
++    Rect window = { 0, 0, gDestructWidth - 1, gDestructHeight - 1 };
++    Rect kept;
++    if (!destructClip(&window, rect, &kept)) {
++        return;
++    }
++    const int keptWidth = kept.right - kept.left + 1;
++    std::vector<unsigned char> floor;
++    if (here > 1) {
++        for (int y = kept.top; y <= kept.bottom; y++) {
++            const unsigned char* row = gDestructBuffer + y * gDestructPitch + kept.left;
++            floor.insert(floor.end(), row, row + keptWidth);
++        }
++    }
++
++    for (size_t number = 0; number < scars->size(); number++) {
++        const NukeScar& scar = (*scars)[number];
++        int centerX;
++        int centerY;
++        if (scar.elevation != elevation || !destructTileCenter(scar.tile, elevation, &centerX, &centerY)) {
++            continue;
++        }
++
++        float reach = destructScarReach(scar);
++        Rect area = { centerX - (int)reach, centerY - (int)(reach / 2), centerX + (int)reach, centerY + (int)(reach / 2) };
++        Rect clipped;
++        if (reach <= 0.0f || !destructClip(&area, rect, &clipped)) {
++            continue;
++        }
++
++        // Parts not seen before are drawn first.
++        destructDrawScars(scar, number, destructMissingScars(number, { clipped.left - centerX, clipped.top - centerY, clipped.right - centerX, clipped.bottom - centerY }));
++
++        nukeSplit(clipped.bottom - clipped.top + 1, kScarRows, [&](int first, int last) {
++            for (int y = clipped.top + first; y < clipped.top + last; y++) {
++                int dy = y - centerY;
++                float across = reach * reach - 4.0f * dy * dy;
++                if (across <= 0.0f) {
++                    continue;
++                }
++                int half = (int)sqrtf(across);
++                // A ragged edge while the wave is on its way.
++                auto ragged = [&](int side) {
++                    return reach >= kNukeGround ? half : std::max(0, half - (int)(46.0f * destructNoise((float)(dy * side + 5000), reach * 0.02f, 7.0f, 77) + 14.0f * destructNoise((float)(dy * side), 0.0f, 1.6f, 78)));
++                };
++                int from = std::max(clipped.left, centerX - ragged(-1));
++                int to = std::min(clipped.right, centerX + ragged(1));
++                int row = destructChunk(dy, kScarHeight);
++                int inRow = dy - row * kScarHeight;
++                unsigned char* dest = gDestructBuffer + y * gDestructPitch;
++                const unsigned char* bare = floor.empty() ? dest : floor.data() + (size_t)(y - kept.top) * keptWidth - kept.left;
++                for (int x = from; x <= to;) {
++                    int dx = x - centerX;
++                    int column = destructChunk(dx, kScarWidth);
++                    int inColumn = dx - column * kScarWidth;
++                    const ScarChunk& chunk = gScarChunks.find(destructChunkKey(number, column, row))->second;
++                    const unsigned char* colors = chunk.colors.data() + (size_t)inRow * kScarWidth + inColumn;
++                    const unsigned char* shades = chunk.shades.data() + (size_t)inRow * kScarWidth + inColumn;
++                    int count = std::min(to - x + 1, kScarWidth - inColumn);
++                    for (int step = 0; step < count; step++) {
++                        unsigned char color = bare[x + step];
++                        if (filler[color]) {
++                            dest[x + step] = gDestructDark;
++                        } else if (shades[step] != 128 && color < kGlowStart && color != 0) {
++                            unsigned char dark = std::max((unsigned char)1, gDestructEarth[colors[step] != 0 ? burnt[color] : color][shades[step]]);
++                            if (dest[x + step] == color || brightness[dark] < brightness[dest[x + step]]) {
++                                dest[x + step] = dark;
++                            }
++                        }
++                    }
++                    x += count;
++                }
++            }
++        });
++    }
++
++    // The craters lie over all of the burnt ground.
++    for (const NukeScar& scar : *scars) {
++        const CraterArt* crater = destructCraterOf(scar);
++        int centerX;
++        int centerY;
++        if (crater != nullptr && scar.elevation == elevation && destructTileCenter(scar.tile, elevation, &centerX, &centerY) && destructScarReach(scar) > crater->rim) {
++            destructDrawCrater(*crater, centerX, centerY, rect, light, destructIsNew(scar) ? 1.0f - nukeSmooth(kNukeHot, kNukeCold, gNuke.age) : 0.0f);
++        }
++    }
++}
++
++// Whether a bomb leaves this object alone: what the engine keeps on the map
++// without drawing it (exit grids, the edges the view stops at) and its own
++// helpers (the cursor, explosions).
++static bool destructNukeKeeps(Object* object)
++{
++    if (object->pid == -1 || (object->flags & OBJECT_NO_SAVE) != 0) {
++        return true;
++    }
++    return PID_TYPE(object->pid) == OBJ_TYPE_MISC && (isExitGridPid(object->pid) || object->pid == kScrollBlockPid);
++}
++
++// Whether a script can take the player to another map or level: it loads a
++// map or the world map, calls an elevator or moves the player.
++static bool destructScriptLeads(int script)
++{
++    static std::unordered_map<int, bool> known;
++    auto place = known.emplace(script, false);
++    if (!place.second) {
++        return place.first->second;
++    }
++
++    char name[64];
++    char path[COMPAT_MAX_PATH];
++    scriptsGetFileName(script, name, sizeof(name));
++    _script_make_path(path);
++    strcat(path, name);
++    File* stream = fileOpen(path, "rb");
++    if (stream == nullptr) {
++        return false;
++    }
++    std::vector<unsigned char> data(std::max(0, fileGetSize(stream)));
++    data.resize(fileRead(data.data(), 1, data.size(), stream));
++    fileClose(stream);
++
++    auto word = [&](size_t at) {
++        return at + 4 <= data.size() ? (uint32_t)data[at] << 24 | (uint32_t)data[at + 1] << 16 | (uint32_t)data[at + 2] << 8 | data[at + 3] : 0;
++    };
++    // Past the start, the procedures, the names and the texts, each table
++    // with its size in front and the last two with an end mark.
++    size_t at = 42;
++    at += 4 + (size_t)word(at) * 24;
++    for (int table = 0; table < 2; table++) {
++        at += word(at) == 0xFFFFFFFF ? 4 : 4 + (size_t)word(at);
++        at += word(at) == 0xFFFFFFFF ? 4 : 0;
++    }
++
++    // How many instructions ago the player and the elevator's number were
++    // put on the stack.
++    int player = 1000;
++    int elevator = 1000;
++    for (; at + 2 <= data.size(); player++, elevator++) {
++        int code = data[at] << 8 | data[at + 1];
++        at += 2;
++        if (code == VALUE_TYPE_INT || code == VALUE_TYPE_FLOAT || code == VALUE_TYPE_STRING || code == VALUE_TYPE_DYNAMIC_STRING) {
++            if (code == VALUE_TYPE_INT && word(at) == kMetaruleElevator) {
++                elevator = 0;
++            }
++            at += 4;
++        } else if (code == kOpcodeDude) {
++            player = 0;
++        } else if (code == kOpcodeLoadMap || code == kOpcodeWorldMap || (code == kOpcodeMoveTo && player < 24) || (code == kOpcodeMetarule && elevator < 6)) {
++            place.first->second = true;
++            break;
++        }
++    }
++    return place.first->second;
++}
++
++// Whether the player gets to another map or level with it: stairs, ladders,
++// elevators, and manholes, wells and the like through their scripts.
++static bool destructLeadsAway(Object* object)
++{
++    int type = PID_TYPE(object->pid);
++    if (type != OBJ_TYPE_SCENERY && type != OBJ_TYPE_ITEM) {
++        return false;
++    }
++    Proto* proto;
++    if (type == OBJ_TYPE_SCENERY && protoGetProto(object->pid, &proto) != -1 && proto->scenery.type >= SCENERY_TYPE_STAIRS && proto->scenery.type <= SCENERY_TYPE_LADDER_DOWN) {
++        return true;
++    }
++    Script* script;
++    return object->sid != -1 && scriptGetScript(object->sid, &script) != -1 && script->index != -1 && destructScriptLeads(script->index & 0xFFFFFF);
++}
++
++// Pieces of the art about `size` pixels wide, thrown away from ground zero.
++static void destructNukeTear(const DestructFrame& frame, Object* object, float east, float south, float force, int size)
++{
++    int anchorX;
++    int anchorY;
++    int goX;
++    int goY;
++    if (!destructTileCenter(object->tile, object->elevation, &anchorX, &anchorY) || !destructTileCenter(gNuke.tile, gNuke.elevation, &goX, &goY)) {
++        return;
++    }
++    int seed = destructPick(100000);
++    // Ragged: a cell's edge wanders into the next one.
++    const int spill = size / 3;
++    const int side = size + 2 * spill;
++    const int columns = (frame.width + size - 1) / size;
++    const int rows = (frame.height + size - 1) / size;
++    static std::vector<unsigned char> cells;
++    cells.assign((size_t)columns * rows * side * side, 0);
++    // How many pixels a cell has, and the empty edge on its sides: the
++    // narrower of left and right, and of top and bottom.
++    struct Cell {
++        int solid;
++        int marginX;
++        int marginY;
++    };
++    std::vector<Cell> pieces((size_t)columns * rows, { 0, side / 2, side / 2 });
++    std::vector<float> wanderX;
++    std::vector<float> wanderY;
++    for (int y = 0; y < frame.height; y++) {
++        const unsigned char* pixels = frame.pixels.data() + (size_t)y * frame.width;
++        if (std::all_of(pixels, pixels + frame.width, [](unsigned char color) { return color == 0; })) {
++            continue;
++        }
++        destructNoiseRow(0, y, size * 0.5f, seed, frame.width, &wanderX);
++        destructNoiseRow(0, y, size * 0.5f, seed + 9, frame.width, &wanderY);
++        for (int x = 0; x < frame.width; x++) {
++            unsigned char color = pixels[x];
++            if (color == 0) {
++                continue;
++            }
++            int column = (int)floorf((x + (wanderX[x] - 0.5f) * size * 0.9f) / size);
++            int row = (int)floorf((y + (wanderY[x] - 0.5f) * size * 0.9f) / size);
++            int inX = x - column * size + spill;
++            int inY = y - row * size + spill;
++            if (column < 0 || row < 0 || column >= columns || row >= rows || inX < 0 || inY < 0 || inX >= side || inY >= side) {
++                continue;
++            }
++            size_t cell = (size_t)row * columns + column;
++            cells[(cell * side + inY) * side + inX] = color;
++            Cell& piece = pieces[cell];
++            piece.solid++;
++            piece.marginX = std::min({ piece.marginX, inX, side - 1 - inX });
++            piece.marginY = std::min({ piece.marginY, inY, side - 1 - inY });
++        }
++    }
++    for (int row = 0; row < rows; row++) {
++        for (int column = 0; column < columns; column++) {
++            size_t cell = (size_t)row * columns + column;
++            const Cell& piece = pieces[cell];
++            if (piece.solid < 14) {
++                continue;
++            }
++            Particle slab = destructNewParticle(PARTICLE_SLAB, object->tile, object->elevation);
++            slab.width = side - 2 * piece.marginX;
++            slab.height = side - 2 * piece.marginY;
++            slab.pixels.resize((size_t)slab.width * slab.height);
++            for (int y = 0; y < slab.height; y++) {
++                const unsigned char* source = cells.data() + (cell * side + piece.marginY + y) * side + piece.marginX;
++                std::copy(source, source + slab.width, slab.pixels.begin() + (size_t)y * slab.width);
++            }
++            slab.x = (float)(frame.left + column * size + size / 2 - anchorX);
++            float above = (float)(anchorY - (frame.top + row * size + size / 2));
++            slab.z = std::max(2.0f, above);
++            slab.y = above < 2.0f ? 2.0f - above : 0.0f;
++            float weight = std::clamp(260.0f / piece.solid, 0.55f, 1.5f);
++            float speed = force * weight * destructBetween(90.0f, 330.0f);
++            float aside = destructBetween(-0.45f, 0.45f);
++            slab.vx = (east - south * aside) * speed;
++            slab.vy = (south + east * aside) * speed * 0.5f;
++            slab.vz = force * 1.2f * weight * destructBetween(60.0f, 330.0f) * (0.6f + std::min(slab.z, 110.0f) / 130.0f);
++            slab.turn = destructBetween(-7.0f, 7.0f);
++            slab.tipping = destructBetween(2.0f, 9.0f);
++            slab.keep = destructPick(100) < 60;
++            slab.burning = destructPick(100) < 14;
++            slab.goX = (float)(goX - anchorX);
++            slab.goY = (float)(goY - anchorY);
++            if (destructBetween(0.0f, 1.0f) < kNukeSuck) {
++                slab.suck = destructBetween(0.35f, 0.9f);
++                slab.vz *= 1.3f;
++            }
++            destructAddParticle(std::move(slab));
++        }
++    }
++}
++
++// Takes an object off the map. One with a script or that a script may hold is
++// hidden, the others are destroyed.
++static void destructNukeRemove(Object* object)
++{
++    destructForgetDamage(object);
++    reg_anim_clear(object);
++    int type = PID_TYPE(object->pid);
++    if (object->sid == -1 && (type == OBJ_TYPE_WALL || type == OBJ_TYPE_SCENERY)) {
++        objectDestroy(object, nullptr);
++        return;
++    }
++    objectHide(object, nullptr);
++    object->flags |= OBJECT_NO_BLOCK | OBJECT_SHOOT_THRU | OBJECT_LIGHT_THRU;
++}
++
++static bool destructIsThere(Object* object, int elevation)
++{
++    for (Object* other = objectFindFirstAtElevation(elevation); other != nullptr; other = objectFindNextAtElevation()) {
++        if (other == object) {
++            return true;
++        }
++    }
++    return false;
++}
++
++// Kills as the game's explosions do: through its damage code, which runs the
++// victim's script, counts the kill and drops nothing it should not.
++static void destructNukeKill(Object* critter)
++{
++    Object* explosion;
++    if (objectCreateWithFidPid(&explosion, buildFid(OBJ_TYPE_MISC, 10, 0, 0, 0), -1) == -1) {
++        return;
++    }
++    objectHide(explosion, nullptr);
++    explosion->flags |= OBJECT_NO_SAVE;
++    objectSetLocation(explosion, gNuke.tile, gNuke.elevation, nullptr);
++
++    reg_anim_clear(critter);
++    // Scripts keep some people hidden, doubles of the dead among them.
++    int experience = (critter->flags & OBJECT_HIDDEN) == 0 ? critterGetExp(critter) : 0;
++    int credited = combatGetExperience();
++    Attack attack;
++    attackInit(&attack, explosion, critter, HIT_MODE_PUNCH, HIT_LOCATION_TORSO);
++    attack.tile = gNuke.tile;
++    attack.attackerFlags = DAM_HIT;
++    attack.defenderDamage = critterGetHitPoints(critter) + 1000;
++    attackComputeDeathFlags(&attack);
++    _apply_damage(&attack, false);
++    // The game's damage does nothing to some; others are gone by their script.
++    if (destructIsThere(critter, gNuke.elevation) && !critterIsDead(critter)) {
++        critterKill(critter, -1, false);
++    }
++    // A fight has given it already if the player's side had hit this one.
++    if (!isInCombat() || combatGetExperience() == credited) {
++        gNuke.experience += experience;
++    }
++    objectDestroy(explosion, nullptr);
++}
++
++static void destructNukeLay(Object* critter)
++{
++    critter->flags |= OBJECT_NO_BLOCK;
++    if ((critter->flags & OBJECT_FLAT) == 0) {
++        _obj_toggle_flat(critter, nullptr);
++    }
++}
++
++static void destructNukeChar(Object* critter)
++{
++    // Not every creature has a charred body; the others lie burnt to ash or
++    // where the wave threw them.
++    static const int others[] = { ANIM_BURNED_TO_NOTHING_SF, ANIM_FALL_BACK_BLOOD_SF, ANIM_FALL_FRONT_BLOOD_SF };
++    int poses[] = { ANIM_CHARRED_BODY_SF, others[destructPick(3)], ANIM_FALL_BACK_SF, ANIM_FALL_FRONT_SF };
++    for (int pose : poses) {
++        int fid = buildFid(OBJ_TYPE_CRITTER, critter->fid & 0xFFF, pose, (critter->fid & 0xF000) >> 12, critter->rotation + 1);
++        _obj_fix_violence_settings(&fid);
++        if (artExists(fid)) {
++            objectSetFrame(critter, 0, nullptr);
++            objectSetFid(critter, fid, nullptr);
++            break;
++        }
++    }
++    destructNukeLay(critter);
++    _obj_turn_off_light(critter, nullptr);
++}
++
++// Leaves a ruin of what stood there: a charred foot near ground zero, a
++// broken stub farther out, here and there a burnt post that leans. The first
++// time only the upper part goes. Returns what came off.
++static void destructNukeCut(Object* object, const DestructFrame& frame, float distance, bool last, int centerX, int centerY, DestructFrame* removed)
++{
++    *removed = frame;
++    std::fill(removed->pixels.begin(), removed->pixels.end(), 0);
++    Damage* damage = destructDamageOf(object, frame);
++    int width = frame.width;
++    int height = frame.height;
++    std::vector<unsigned char>& mask = damage->mask;
++    std::vector<int> foot(width, -1);
++    for (int x = 0; x < width; x++) {
++        for (int y = height - 1; y >= 0; y--) {
++            if (frame.pixels[(size_t)y * width + x] != 0) {
++                foot[x] = y;
++                break;
++            }
++        }
++    }
++
++    float grow = nukeSmooth(230.0f, 1300.0f, distance);
++    auto random = [&](int which) {
++        return (destructHash(object->tile * 13 + which, object->fid) & 0xFFFF) / 65535.0f;
++    };
++    // The post.
++    bool post = random(1) < 0.5f;
++    int postX = (int)(width * (0.2f + 0.6f * random(2)));
++    float lean = (random(3) - 0.5f) * 0.9f;
++    int postWide = 3 + (int)(random(4) * 2.0f);
++    float postHigh = 20.0f + (22.0f + 34.0f * grow) * random(5);
++
++    std::vector<int> keep(width, 0);
++    for (int x = 0; x < width; x++) {
++        if (foot[x] == -1) {
++            continue;
++        }
++        float mapX = (float)(frame.left + x - centerX);
++        float mapY = (float)(frame.top + foot[x] - centerY);
++        float broad = destructNoise(mapX, mapY, 46.0f, 51);
++        float teeth = destructNoise(mapX, mapY, 8.0f, 52);
++        float fine = destructNoise(mapX, mapY, 2.0f, 53);
++        float high = 6.0f + 9.0f * teeth + 3.0f * fine + grow * 20.0f + (34.0f + 74.0f * grow) * std::max(0.0f, broad - 0.34f) * 1.7f * (0.5f + 0.8f * teeth);
++        if (!last) {
++            high = std::max(high, (foot[x] + 1) * (0.42f + 0.38f * teeth));
++        }
++        keep[x] = (int)high;
++    }
++    postHigh += keep[postX];
++    int postFoot = foot[postX];
++
++    for (int y = 0; y < height; y++) {
++        for (int x = 0; x < width; x++) {
++            size_t index = (size_t)y * width + x;
++            if (frame.pixels[index] == 0 || mask[index] == kGone) {
++                continue;
++            }
++            bool stands = foot[x] - y < keep[x];
++            if (post && !stands && postFoot - y < postHigh) {
++                stands = fabsf(x - (postX + lean * (postFoot - y))) * 2.0f < postWide;
++            }
++            if (!stands) {
++                mask[index] = kGone;
++                removed->pixels[index] = frame.pixels[index];
++            }
++        }
++    }
++
++    auto gone = [&](int x, int y) {
++        return x >= 0 && y >= 0 && x < width && y < height && frame.pixels[(size_t)y * width + x] != 0 && mask[(size_t)y * width + x] == kGone;
++    };
++    std::vector<float> soots;
++    for (int y = 0; y < height; y++) {
++        destructNoiseRow(frame.left - centerX, frame.top + y - centerY, 6.0f, 54, width, &soots);
++        for (int x = 0; x < width; x++) {
++            size_t index = (size_t)y * width + x;
++            if (frame.pixels[index] == 0 || mask[index] == kGone) {
++                continue;
++            }
++            // Charred, most at the broken top.
++            float soot = soots[x];
++            float high = std::clamp((float)(foot[x] - y) / std::max(8, keep[x]), 0.0f, 1.3f);
++            float level = 82.0f + 24.0f * grow + 46.0f * (soot - 0.4f) - 20.0f * high;
++            if (gone(x, y - 1)) {
++                level = 150.0f;
++            } else if (gone(x, y - 2)) {
++                level = 118.0f;
++            } else if (gone(x - 1, y)) {
++                level = 24.0f;
++            } else if (gone(x + 1, y)) {
++                level += 26.0f;
++            }
++            mask[index] = (unsigned char)std::clamp((int)level, 12, 200);
++        }
++    }
++    damage->frame = -1;
++}
++
++// Charred rubble at an object's foot.
++static void destructNukePile(Object* object, const DestructFrame& frame)
++{
++    unsigned char colors[8];
++    destructFrameColors(frame, colors);
++    for (unsigned char& color : colors) {
++        color = color == kFiller ? gDestructDark : std::max((unsigned char)1, intensityColorTable[color][92]);
++    }
++    destructPile(frame, object->tile, object->elevation, colors, destructObjectMaterial(object));
++}
++
++// Chars what stays whole: black in patches, paler along its upper edges.
++static void destructNukeScorch(Object* object, const DestructFrame& frame)
++{
++    Damage* damage = destructDamageOf(object, frame);
++    auto solid = [&](int x, int y) {
++        return y >= 0 && frame.pixels[(size_t)y * frame.width + x] != 0;
++    };
++    for (int y = 0; y < frame.height; y++) {
++        for (int x = 0; x < frame.width; x++) {
++            unsigned char& mark = damage->mask[(size_t)y * frame.width + x];
++            if (!solid(x, y) || mark == kGone) {
++                continue;
++            }
++            if (frame.pixels[(size_t)y * frame.width + x] == kFiller) {
++                // Black.
++                mark = 1;
++                continue;
++            }
++            float soot = destructNoise((float)(frame.left + x), (float)(frame.top + y), 9.0f, object->tile);
++            float level = 88.0f + 74.0f * (soot - 0.5f);
++            if (!solid(x, y - 1)) {
++                level = std::max(level + 24.0f, 122.0f);
++            }
++            mark = (unsigned char)std::clamp((int)level, 40, 140);
++        }
++    }
++    damage->frame = -1;
++}
++
++// Scenery and walls after the wave: ruins of what is tall, rubble of the
++// rest. What leads to other maps and levels stays.
++static void destructNukeRuin(Object* object, float distance, bool last, int centerX, int centerY, bool shown)
++{
++    DestructFrame frame;
++    int type = PID_TYPE(object->pid);
++    bool wall = type == OBJ_TYPE_WALL;
++    if (destructLeadsAway(object)) {
++        if (destructObjectFrame(object, &frame)) {
++            bool whole = destructFindDamage(object) == nullptr;
++            destructNukeScorch(object, frame);
++            if (whole) {
++                destructNukePile(object, frame);
++            }
++        }
++        return;
++    }
++    if (distance < kNukeCleared) {
++        if (shown && destructObjectFrame(object, &frame)) {
++            float length = std::max(distance, 1.0f);
++            destructNukeTear(frame, object, (frame.left + frame.width / 2 - centerX) / length, 0.0f, 1.3f, 16);
++        }
++        destructNukeRemove(object);
++        return;
++    }
++    if (type == OBJ_TYPE_ITEM || (type == OBJ_TYPE_SCENERY && (object->flags & OBJECT_FLAT) != 0)) {
++        destructNukeRemove(object);
++        return;
++    }
++    if (type != OBJ_TYPE_SCENERY && !wall) {
++        return;
++    }
++    if (!destructObjectFrame(object, &frame) || frame.width * frame.height > 400 * 400) {
++        return;
++    }
++
++    int x;
++    int y;
++    destructTileCenter(object->tile, object->elevation, &x, &y);
++    float length = std::max(distance, 1.0f);
++    float east = (x - centerX) / length;
++    float south = (y - centerY) * 2.0f / length;
++    bool ruin = wall || (frame.height > 56 && object->sid == -1);
++    DestructFrame removed = frame;
++    if (ruin) {
++        destructNukeCut(object, frame, distance, last, centerX, centerY, &removed);
++        object->flags |= OBJECT_NO_BLOCK | OBJECT_SHOOT_THRU | OBJECT_LIGHT_THRU;
++        if (object->lightIntensity > 0) {
++            objectSetLight(object, 0, 0, nullptr);
++        }
++    }
++    if (shown) {
++        destructNukeTear(removed, object, east, south, last ? 0.75f : 1.15f - 0.35f * std::min(1.0f, distance / 1900.0f), last ? 13 : (wall ? 20 + destructPick(18) : 18));
++    }
++    if (ruin && !last) {
++        return;
++    }
++
++    // Only the bomb leaves fires and rubble: scripts put some things back each
++    // time the map is entered.
++    if (gNuke.active) {
++        float chance = destructBetween(0.0f, 1.0f);
++        if (chance < 0.12f && gNuke.fires.size() < 130) {
++            gNuke.fires.push_back({ object->tile, destructBetween(-10.0f, 10.0f), destructBetween(-3.0f, 3.0f), destructBetween(20.0f, kNukeFires) });
++        }
++        if (chance > (ruin ? 0.46f : 0.15f) - 0.2f * nukeSmooth(300.0f, 1200.0f, distance)) {
++            destructNukePile(object, frame);
++        }
++    }
++    if (!ruin) {
++        destructNukeRemove(object);
++    }
++}
++
++// Takes the roofs from `from` to `to` ground pixels away, up to a ragged line.
++// Whether the player sees the map the bomb is on.
++static bool destructNukeSeen()
++{
++    return !gNuke.behind && gNuke.elevation == gElevation;
++}
++
++static void destructNukeRoofs(float from, float to, int centerX, int centerY)
++{
++    int elevation = gNuke.elevation;
++    std::unordered_map<int, RoofDamage>& roofs = gDestructRoofs[gDestructMap];
++    for (int square = 0; square < SQUARE_GRID_SIZE; square++) {
++        int value = _square[elevation]->field_0[square];
++        int roof = (value >> 16) & 0xFFFF;
++        if ((roof & 0xFFF) == 1) {
++            continue;
++        }
++        int x;
++        int y;
++        if (squareTileToRoofScreenXY(square, &x, &y, elevation) != 0) {
++            continue;
++        }
++        // The ground under the middle of the square.
++        float distance = hypotf((float)(x + 40 - centerX), (float)(y + 18 + kRoofHeight - centerY) * 2.0f);
++        if (distance <= from || distance > to) {
++            continue;
++        }
++        if (destructNukeSeen() && x > -80 && x < gDestructWidth && y > -40 && y < gDestructHeight) {
++            CacheEntry* roofHandle;
++            Art* roofArt = artLock(buildFid(OBJ_TYPE_TILE, roof & 0xFFF, 0, 0, 0), &roofHandle);
++            if (roofArt != nullptr) {
++                DestructFrame piece;
++                piece.width = artGetWidth(roofArt, 0, 0);
++                piece.height = artGetHeight(roofArt, 0, 0);
++                piece.left = x;
++                piece.top = y;
++                piece.groundX = x + piece.width / 2;
++                piece.groundY = y + piece.height / 2 + kRoofHeight;
++                const unsigned char* pixels = artGetFrameData(roofArt, 0, 0);
++                piece.pixels.assign(pixels, pixels + (size_t)piece.width * piece.height);
++                artUnlock(roofHandle);
++                Object under;
++                memset(&under, 0, sizeof(under));
++                under.tile = tileFromScreenXY(piece.groundX, piece.groundY, elevation);
++                under.elevation = elevation;
++                float length = std::max(distance, 1.0f);
++                if (under.tile != -1 && distance < kNukeRoofs) {
++                    destructNukeTear(piece, &under, (piece.groundX - centerX) / length, (piece.groundY - centerY) * 2.0f / length, 1.25f, 22 + destructPick(26));
++                }
++            }
++        }
++        if (distance < kNukeRoofs - 260.0f) {
++            _square[elevation]->field_0[square] = (value & 0xFFFF) | (1 << 16);
++            roofs.erase(elevation * SQUARE_GRID_SIZE + square);
++            continue;
++        }
++
++        int fid = buildFid(OBJ_TYPE_TILE, roof & 0xFFF, 0, 0, 0);
++        CacheEntry* handle;
++        Art* art = artLock(fid, &handle);
++        if (art == nullptr) {
++            continue;
++        }
++        int width = artGetWidth(art, 0, 0);
++        int height = artGetHeight(art, 0, 0);
++        const unsigned char* data = artGetFrameData(art, 0, 0);
++        RoofDamage damage;
++        damage.fid = fid;
++        damage.width = width;
++        damage.height = height;
++        damage.mask.assign((size_t)width * height, 0);
++        // How far the torn edge is from a point of the roof; gone below 0.
++        auto torn = [&](int column, int row) {
++            float dx = (float)(x + column - centerX);
++            float dy = (float)(y + row + kRoofHeight - centerY);
++            float line = kNukeRoofs + 60.0f * nukeNoise(dx * 1.3f, dy * 2.6f) + 20.0f * nukeNoise(dx * 5.0f, dy * 9.0f);
++            return hypotf(dx, dy * 2.0f) - line;
++        };
++        // For its rows and two more on each side.
++        std::vector<float> lefts((size_t)width * (height + 4));
++        for (int row = 0; row < height + 4; row++) {
++            for (int column = 0; column < width; column++) {
++                lefts[(size_t)row * width + column] = torn(column, row - 2);
++            }
++        }
++        // Older holes stay.
++        const RoofDamage* older = destructFindRoof(elevation, square);
++        bool holed = older != nullptr && older->fid == fid && older->mask.size() == damage.mask.size();
++        bool any = false;
++        for (int row = 0; row < height; row++) {
++            for (int column = 0; column < width; column++) {
++                const float* place = lefts.data() + (size_t)(row + 2) * width + column;
++                float left = *place;
++                int level = 128 - (int)(95.0f * std::clamp(1.0f - left / 330.0f, 0.0f, 1.0f));
++                unsigned char mark = left < 0.0f ? kGone : (unsigned char)(place[-2 * width] < 0.0f ? 165 : (place[2 * width] < 0.0f ? 24 : level));
++                unsigned char before = holed ? older->mask[(size_t)row * width + column] : 0;
++                if (before == kGone) {
++                    mark = kGone;
++                } else if (before != 0 && mark != kGone) {
++                    mark = std::min(mark, before);
++                }
++                any = any || (mark != kGone && data != nullptr && data[row * width + column] != 0);
++                damage.mask[(size_t)row * width + column] = mark;
++            }
++        }
++        artUnlock(handle);
++        if (any) {
++            roofs[elevation * SQUARE_GRID_SIZE + square] = std::move(damage);
++        } else {
++            _square[elevation]->field_0[square] = (value & 0xFFFF) | (1 << 16);
++            roofs.erase(elevation * SQUARE_GRID_SIZE + square);
++        }
++    }
++}
++
++// The wave gets to the player, up to `to` ground pixels away.
++static void destructNukeReachPlayer(float to)
++{
++    if (gNuke.playerHit || gNuke.playerReached >= kNukeRuins || to <= gNuke.playerReached) {
++        return;
++    }
++    gNuke.playerReached = to;
++    int centerX;
++    int centerY;
++    if (gDude->elevation != gNuke.elevation || !destructTileCenter(gNuke.tile, gNuke.elevation, &centerX, &centerY)) {
++        return;
++    }
++    float distance = destructNukeDistance(gDude->tile, gNuke.elevation, centerX, centerY);
++    if (distance > std::min(to, kNukeRuins)) {
++        return;
++    }
++    gNuke.playerHit = true;
++    gameUiDisable(1);
++    reg_anim_clear(gDude);
++    if (distance <= kNukeBare) {
++        objectHide(gDude, nullptr);
++    } else {
++        destructNukeChar(gDude);
++    }
++}
++
++// Whether the wave passes this by: the player, whose turn comes on its own,
++// and another bomb, which goes off at its own time.
++static bool destructNukeSpares(Object* object)
++{
++    return object == gDude || bombIsTicking(object) || (gNuke.behind && objectIsPartyMember(object));
++}
++
++// Destroys everything the wave gets to between `from` and `to` ground pixels.
++static void destructNukeReach(float from, float to)
++{
++    int elevation = gNuke.elevation;
++    int centerX;
++    int centerY;
++    if (!destructTileCenter(gNuke.tile, elevation, &centerX, &centerY)) {
++        return;
++    }
++    destructPrepareColors();
++
++    // One creature at a time, looked for anew: the scripts that run when one
++    // dies may take others off the map.
++    std::vector<Object*> failed;
++    while (true) {
++        Object* found = nullptr;
++        for (Object* object = objectFindFirstAtElevation(elevation); object != nullptr; object = objectFindNextAtElevation()) {
++            if (!destructNukeSpares(object) && PID_TYPE(object->pid) == OBJ_TYPE_CRITTER && !critterIsDead(object)
++                && destructNukeDistance(object->tile, elevation, centerX, centerY) <= std::min(to, kNukeRuins)
++                && std::find(failed.begin(), failed.end(), object) == failed.end()) {
++                found = object;
++                break;
++            }
++        }
++        if (found == nullptr) {
++            break;
++        }
++        // On a map where nothing breaks, bodies stay near ground zero too.
++        bool charred = destructMapBlocked() || destructNukeDistance(found->tile, elevation, centerX, centerY) > kNukeBare;
++        destructNukeKill(found);
++        bool there = destructIsThere(found, elevation);
++        if (there && !critterIsDead(found)) {
++            failed.push_back(found);
++        } else if (there && charred) {
++            destructNukeChar(found);
++        }
++    }
++
++    if (destructMapBlocked()) {
++        return;
++    }
++
++    auto swept = [&](int tile, int level) {
++        float distance = destructNukeDistance(tile, elevation, centerX, centerY);
++        return level == elevation && distance > from && distance <= std::min(to, kNukeBare);
++    };
++    if (std::vector<Decal>* decals = destructCurrentDecals()) {
++        decals->erase(std::remove_if(decals->begin(), decals->end(), [&](const Decal& decal) {
++            return swept(decal.tile, decal.elevation);
++        }),
++            decals->end());
++    }
++
++    Rect view = { -80, -120, gDestructWidth + 80, gDestructHeight + 120 };
++    std::vector<std::pair<Object*, float>> objects;
++    for (Object* object = objectFindFirstAtElevation(elevation); object != nullptr; object = objectFindNextAtElevation()) {
++        if (destructNukeSpares(object) || (object->flags & OBJECT_HIDDEN) != 0 || destructNukeKeeps(object)) {
++            continue;
++        }
++        float distance = destructNukeDistance(object->tile, elevation, centerX, centerY);
++        // Bodies fell where the wave has already been; walls come down to
++        // their feet a little behind it.
++        if (distance > to || distance > kNukeRuins || (distance <= from - kNukeSecond && PID_TYPE(object->pid) != OBJ_TYPE_CRITTER)) {
++            continue;
++        }
++        objects.push_back({ object, distance });
++    }
++    for (const auto& [object, distance] : objects) {
++        int type = PID_TYPE(object->pid);
++        if ((type == OBJ_TYPE_WALL && !gDestructConfig.walls) || (type != OBJ_TYPE_WALL && type != OBJ_TYPE_CRITTER && !gDestructConfig.scenery)) {
++            continue;
++        }
++        int x;
++        int y;
++        bool shown = destructNukeSeen() && (object->flags & OBJECT_FLAT) == 0 && destructTileCenter(object->tile, elevation, &x, &y)
++            && x > view.left && x < view.right && y > view.top && y < view.bottom;
++        if (type == OBJ_TYPE_CRITTER) {
++            if (distance <= kNukeBare) {
++                destructNukeRemove(object);
++            }
++            continue;
++        }
++        // Both at once when the wave jumps ahead.
++        bool last = distance <= to - kNukeSecond;
++        if (last || distance > from) {
++            destructNukeRuin(object, distance, last, centerX, centerY, shown);
++        }
++    }
++
++    // Roofs go with the walls.
++    if (gDestructConfig.walls) {
++        // A little ahead of them: the wave lifts them off first.
++        destructNukeRoofs(from > 0.0f ? from + 70.0f : -1.0f, to + 70.0f, centerX, centerY);
++    }
++}
++
++// What throws a shadow in the light of the flash, by direction from ground
++// zero, and what can smoke in its heat.
++static void destructNukeLook()
++{
++    gNuke.shadows.assign(kNukeShadows * 2, 0);
++    gNuke.hot.clear();
++    gNuke.fires.clear();
++    int centerX;
++    int centerY;
++    if (!destructTileCenter(gNuke.tile, gNuke.elevation, &centerX, &centerY)) {
++        return;
++    }
++    for (Object* object = objectFindFirstAtElevation(gNuke.elevation); object != nullptr; object = objectFindNextAtElevation()) {
++        if ((object->flags & (OBJECT_HIDDEN | OBJECT_FLAT)) != 0 || destructNukeKeeps(object) || PID_TYPE(object->pid) == OBJ_TYPE_MISC || (gNuke.behind && destructNukeSpares(object))) {
++            continue;
++        }
++        int x;
++        int y;
++        if (!destructTileCenter(object->tile, gNuke.elevation, &x, &y)) {
++            continue;
++        }
++        float east = (float)(x - centerX);
++        float south = (y - centerY) * 2.0f;
++        float distance = hypotf(east, south);
++        if (distance < 70.0f || distance > 1700.0f) {
++            continue;
++        }
++        CacheEntry* handle;
++        Art* art = artLock(object->fid, &handle);
++        if (art == nullptr) {
++            continue;
++        }
++        int width = artGetWidth(art, object->frame, object->rotation);
++        int height = artGetHeight(art, object->frame, object->rotation);
++        artUnlock(handle);
++        if (height < 26) {
++            continue;
++        }
++
++        if (distance < 900.0f) {
++            gNuke.hot.push_back({ object->tile, destructBetween(-0.4f, 0.4f) * width, (float)height, distance });
++        }
++
++        // On the picture its own art is lit when it stands beyond ground
++        // zero, and dark when it stands before it.
++        float start = std::max(40.0f, distance - 2.0f * std::min(height, 96) * south / distance);
++        // The fire stands about this high.
++        float tall = height / 170.0f;
++        float end = std::min(60000.0f, tall < 0.8f ? distance / (1.0f - tall) : distance * 5.0f);
++        end = std::max(end, start + 40.0f);
++        float half = std::min(width, PID_TYPE(object->pid) == OBJ_TYPE_CRITTER ? 26 : 60) * 0.45f / distance / 6.2831853f * kNukeShadows;
++        float middle = nukeTurn(east, south);
++        for (int turn = (int)floorf(middle - half); turn <= (int)ceilf(middle + half); turn++) {
++            uint16_t* shadow = gNuke.shadows.data() + 2 * (turn & (kNukeShadows - 1));
++            if (shadow[0] == 0 || start < shadow[0]) {
++                shadow[1] = (uint16_t)std::max(end, (float)shadow[1]);
++                shadow[0] = (uint16_t)start;
++            } else if (start < shadow[1]) {
++                shadow[1] = (uint16_t)std::max(end, (float)shadow[1]);
++            }
++        }
++    }
++
++    // A few fires on the bare ground.
++    for (int index = 0; index < 26; index++) {
++        float turn = destructBetween(0.0f, 6.2831853f);
++        float distance = destructBetween(kNukeCleared, kNukeBare);
++        NukeFire fire = { gNuke.tile, cosf(turn) * distance, sinf(turn) * distance * 0.5f, destructBetween(12.0f, 30.0f) };
++        if (!destructCraterAt(centerX + (int)fire.x, centerY + (int)fire.y, gNuke.elevation)) {
++            gNuke.fires.push_back(fire);
++        }
++    }
++}
++
++// Which crater the bomb leaves: the big one, or the small one where something
++// that leads to another map is near, so that it swallows no way out; none
++// right beside it or where there is no floor.
++static int destructPickCrater()
++{
++    int centerX;
++    int centerY;
++    // What stays standing must not end up in it.
++    if (!gDestructConfig.craters || !gDestructConfig.walls || !gDestructConfig.scenery || !destructTileCenter(gNuke.tile, gNuke.elevation, &centerX, &centerY) || destructFloorPixel(centerX, centerY, gNuke.elevation) == 0) {
++        return 0;
++    }
++    float room = kNukeCleared;
++    for (Object* object = objectFindFirstAtElevation(gNuke.elevation); object != nullptr; object = objectFindNextAtElevation()) {
++        if (isExitGridPid(object->pid)) {
++            room = std::min(room, destructNukeDistance(object->tile, gNuke.elevation, centerX, centerY));
++        } else if ((object->flags & OBJECT_HIDDEN) == 0 && destructLeadsAway(object)) {
++            // To the edge of its picture, which lies on the ground about half
++            // as deep as it is wide.
++            Rect rect;
++            objectGetRect(object, &rect);
++            int x = std::clamp(centerX, rect.left, rect.right);
++            int y = std::clamp(centerY, std::max(rect.top, rect.bottom - (rect.right - rect.left) / 2), rect.bottom);
++            room = std::min(room, hypotf((float)(x - centerX), (float)(y - centerY) * 2.0f));
++        }
++    }
++    for (Script* script = scriptGetFirstSpatialScript(gNuke.elevation); script != nullptr; script = scriptGetNextSpatialScript()) {
++        float distance = destructNukeDistance(builtTileGetTile(script->sp.built_tile), gNuke.elevation, centerX, centerY);
++        if (distance < room && script->index != -1 && destructScriptLeads(script->index & 0xFFFFFF)) {
++            room = distance;
++        }
++    }
++    int widest = 0;
++    int crater = 0;
++    for (int index = 0; index < (int)gCraterArts.size(); index++) {
++        // A person stands on the rim's outer slope.
++        int rim = gCraterArts[index].rim;
++        if (rim * 13 / 10 <= room && rim > widest) {
++            widest = rim;
++            crater = index + 1;
++        }
++    }
++    return crater;
++}
++
++// Two craters less than this many rims apart make a mess of each other.
++static constexpr float kCratersApart = 1.5f;
++
++// Of craters too close to each other only the wider one stays, and the newer of
++// two alike. Returns the new crater, or 0.
++static int destructSettleCraters(int crater, std::vector<NukeScar>* scars)
++{
++    int centerX;
++    int centerY;
++    if (crater == 0 || !destructTileCenter(gNuke.tile, gNuke.elevation, &centerX, &centerY)) {
++        return crater;
++    }
++    int rim = gCraterArts[crater - 1].rim;
++    auto close = [&](const NukeScar& scar, int widest) {
++        return scar.elevation == gNuke.elevation && destructNukeDistance(scar.tile, scar.elevation, centerX, centerY) < kCratersApart * widest;
++    };
++    for (const NukeScar& scar : *scars) {
++        const CraterArt* art = destructCraterOf(scar);
++        if (art != nullptr && art->rim > rim && close(scar, art->rim)) {
++            return 0;
++        }
++    }
++    for (NukeScar& scar : *scars) {
++        if (destructCraterOf(scar) != nullptr && close(scar, rim)) {
++            scar.crater = 0;
++        }
++    }
++    return crater;
++}
++
++static bool destructNukeStart(int tile, int elevation, bool behind)
++{
++    if (!gDestructInitialized || !tileIsValid(tile) || !elevationIsValid(elevation)) {
++        return false;
++    }
++
++    // One picture and one flash at a time: what is left of the bomb before is
++    // done at once. A player it kills still sees this one.
++    bool playerHit = false;
++    if (gNuke.active) {
++        if (!gNuke.behind) {
++            destructNukeReachPlayer(kNukeRuins);
++        }
++        destructNukeFinish();
++        if (behind) {
++            destructNukeTellDeath();
++        }
++        playerHit = gNuke.playerHit;
++        destructNukeStop();
++    }
++
++    gNuke.active = true;
++    gNuke.behind = behind;
++    gNuke.elevation = elevation;
++    gNuke.tile = tile;
++    gNuke.seed = (uint32_t)destructPick(INT32_MAX);
++    gNuke.age = 0.0f;
++    gNuke.film = 0.0f;
++    // Below 0, so that ground zero itself is reached.
++    gNuke.reached = -1.0f;
++    gNuke.playerReached = -1.0f;
++    gNuke.playerHit = playerHit;
++    gNuke.experience = 0;
++    gNuke.sounding = false;
++    gNuke.firesPlaced = false;
++    destructNukeLook();
++    if (!destructMapBlocked()) {
++        std::vector<NukeScar>& scars = gDestructScars[gDestructMap];
++        int crater = destructSettleCraters(destructPickCrater(), &scars);
++        scars.push_back({ elevation, tile, gNuke.seed, crater, gNuke.shadows });
++    }
++    return true;
++}
++
++void destructNukeAt(int tile, int elevation)
++{
++    if (destructNukeStart(tile, elevation, false)) {
++        cloudStart();
++        gDestructLastTick = SDL_GetTicks();
++    }
++}
++
++void destructNukeBehind(int tile, int elevation)
++{
++    if (destructNukeStart(tile, elevation, true)) {
++        destructNukeFinish();
++        destructNukeStop();
++    }
++}
++
++bool destructNukeShows()
++{
++    return gNuke.active && gNuke.age < cloudTime();
++}
++
++// Two blasts at once can leave a dead one standing: the wave lays such people
++// down. Those still falling are left to finish, and remains stay as they are.
++static void destructNukeLayDead()
++{
++    int centerX;
++    int centerY;
++    if (!destructTileCenter(gNuke.tile, gNuke.elevation, &centerX, &centerY)) {
++        return;
++    }
++    for (Object* object = objectFindFirstAtElevation(gNuke.elevation); object != nullptr; object = objectFindNextAtElevation()) {
++        if (destructNukeSpares(object) || PID_TYPE(object->pid) != OBJ_TYPE_CRITTER || (object->flags & OBJECT_HIDDEN) != 0 || !critterIsDead(object)
++            || animationIsBusy(object) || destructNukeDistance(object->tile, gNuke.elevation, centerX, centerY) > std::min(gNuke.reached, kNukeRuins)) {
++            continue;
++        }
++        int pose = FID_ANIM_TYPE(object->fid);
++        bool fallen = (pose >= FIRST_KNOCKDOWN_AND_DEATH_ANIM && pose <= LAST_KNOCKDOWN_AND_DEATH_ANIM) || (pose >= FIRST_SF_DEATH_ANIM && pose <= LAST_SF_DEATH_ANIM);
++        if (!fallen) {
++            destructNukeChar(object);
++        } else if (!_critter_flag_check(object->pid, CRITTER_FLAT)) {
++            destructNukeLay(object);
++        }
++    }
++}
++
++static bool destructNukeDone()
++{
++    return gNuke.reached >= kNukeEnd;
++}
++
++// The wave goes on to `to`; once it is over, the player gets the experience
++// for everyone it killed.
++static void destructNukeAdvance(float to)
++{
++    destructNukeReach(gNuke.reached, to);
++    gNuke.reached = to;
++    gNuke.redraw = destructNukeSeen();
++    if (destructNukeDone() && gNuke.experience > 0 && !gNuke.playerHit) {
++        _combat_give_exps(gNuke.experience);
++        gNuke.experience = 0;
++    }
++}
++
++static void destructNukeTellDeath()
++{
++    if (gNuke.playerHit) {
++        gNuke.playerHit = false;
++        gameUiEnable();
++        destructNukeKill(gDude);
++    }
++}
++
++// From the game loop: the wave goes on, and the player dies of it once the
++// picture has been seen.
++static void destructNukeUpdate()
++{
++    if (gNukeSweep) {
++        gNukeSweep = false;
++        destructNukeSweep();
++    }
++    if (!gNuke.active) {
++        return;
++    }
++
++    // An end of combat or of another explosion gives the player's hands back.
++    if (gNuke.playerHit && !gameUiIsDisabled()) {
++        gameUiDisable(1);
++    }
++    float front = std::min(nukeFront(gNuke.age), kNukeEnd);
++    destructNukeReachPlayer(front);
++    if (front > gNuke.reached) {
++        destructNukeAdvance(front);
++    }
++    if (gNuke.age < kNukeDeath) {
++        destructNukeLayDead();
++    } else {
++        destructNukeTellDeath();
++    }
++}
++
++// A fight stands still until the wave is over, for nobody acts in it. The
++// player can still end the view of the bomb.
++static void destructNukeHoldFight()
++{
++    while (isInCombat() && gNuke.active && (!destructNukeDone() || gNuke.playerHit) && _game_user_wants_to_quit == 0 && !isoIsDisabled()) {
++        sharedFpsLimiter.mark();
++        int eventCode = inputGetInput();
++        destructNukeUpdate();
++        bombUpdate();
++        bombTakesInput(eventCode);
++        renderPresent();
++        sharedFpsLimiter.throttle();
++    }
++}
++
++// Everything the wave has not got to yet goes at once. The player is left to
++// the wave, so that a saved game never holds a dead one.
++static void destructNukeFinish()
++{
++    if (!gNuke.active) {
++        return;
++    }
++    if (!destructNukeDone()) {
++        destructNukeAdvance(kNukeEnd);
++    }
++    destructNukeLayDead();
++}
++
++static void destructNukeStop()
++{
++    if (!gNuke.active) {
++        return;
++    }
++    cloudSoundStop();
++    gNuke.active = false;
++    if (gNuke.playerHit) {
++        gNuke.playerHit = false;
++        gameUiEnable();
++    }
++}
++
++static void destructNukePause()
++{
++    if (gNuke.active && gNuke.sounding) {
++        cloudSoundStop();
++        gNuke.sounding = false;
++    }
++}
++
++// What walls and scenery scripts put back in the burnt zone when the map was
++// entered is ruined again; the car stays, as it may have come later.
++static void destructNukeSweep()
++{
++    const std::vector<NukeScar>* scars = destructCurrentScars();
++    if (scars == nullptr || destructMapBlocked()) {
++        return;
++    }
++    for (const NukeScar& scar : *scars) {
++        int centerX;
++        int centerY;
++        if (!destructTileCenter(scar.tile, scar.elevation, &centerX, &centerY)) {
++            continue;
++        }
++        std::vector<std::pair<Object*, float>> back;
++        for (Object* object = objectFindFirstAtElevation(scar.elevation); object != nullptr; object = objectFindNextAtElevation()) {
++            int type = PID_TYPE(object->pid);
++            if (((type == OBJ_TYPE_WALL && gDestructConfig.walls) || (type == OBJ_TYPE_SCENERY && gDestructConfig.scenery)) && object->pid != PROTO_ID_CAR
++                && (object->flags & OBJECT_HIDDEN) == 0 && destructFindDamage(object) == nullptr) {
++                float distance = destructNukeDistance(object->tile, scar.elevation, centerX, centerY);
++                if (distance <= kNukeRuins) {
++                    back.push_back({ object, distance });
++                }
++            }
++        }
++        for (const auto& [object, distance] : back) {
++            destructNukeRuin(object, distance, true, centerX, centerY, false);
++        }
++    }
++}
++
++static void destructNukeTick(float dt)
++{
++    bool showed = destructNukeShows();
++    float before = gNuke.age;
++    gNuke.age += dt;
++    if (gNuke.age >= kNukeFires) {
++        destructNukeStop();
++        return;
++    }
++    if (showed) {
++        if (!destructNukeShows()) {
++            cloudSoundStop();
++        } else if (!gNuke.sounding) {
++            gNuke.sounding = cloudSoundPlay(gNuke.film);
++        }
++    }
++
++    int centerX;
++    int centerY;
++    if (gNuke.elevation != gElevation || !destructTileCenter(gNuke.tile, gNuke.elevation, &centerX, &centerY)) {
++        return;
++    }
++    if (!gNuke.firesPlaced) {
++        gNuke.firesPlaced = cloudPlaceFires([&](float east, float south) {
++            int x = centerX + (int)east;
++            int y = centerY + (int)(south / 2.0f);
++            return destructFloorPixel(x, y, gNuke.elevation) != 0 && !destructCraterAt(x, y, gNuke.elevation);
++        });
++    }
++    const Rect view = { -60, -60, gDestructWidth + 60, gDestructHeight + 90 };
++    auto shown = [&](int x, int y) {
++        return x > view.left && x < view.right && y > view.top && y < view.bottom;
++    };
++
++    if (gNuke.reached < kNukeRuins) {
++        destructPrepareScar(centerX, centerY);
++    }
++
++    // Before the wave, what faces the fire smokes.
++    if (gNuke.age > 0.4f && !gNuke.hot.empty() && !destructMapBlocked()) {
++        for (int tries = 0; tries < 26 && gParticles.size() < 420; tries++) {
++            const NukeHot& spot = gNuke.hot[destructPick((int)gNuke.hot.size())];
++            int x;
++            int y;
++            if (nukeArrival(spot.distance) < gNuke.age + 0.1f || !destructTileCenter(spot.tile, gNuke.elevation, &x, &y) || !shown(x, y)) {
++                continue;
++            }
++            float east = (x - centerX) / spot.distance;
++            float south = (y - centerY) * 2.0f / spot.distance;
++            const DestructSprite* sprite = destructSpriteVariant("puff");
++            if (sprite == nullptr) {
++                break;
++            }
++            Particle smoke = destructNewParticle(PARTICLE_SMOKE, spot.tile, gNuke.elevation);
++            smoke.sprite = sprite;
++            smoke.frame = destructPick(sprite->frames);
++            smoke.x = spot.x - east * 6.0f;
++            smoke.y = 2.0f;
++            smoke.z = destructBetween(0.15f, 0.95f) * std::min(spot.height, 110.0f);
++            smoke.vx = east * destructBetween(30.0f, 90.0f);
++            smoke.vy = south * destructBetween(15.0f, 45.0f);
++            smoke.vz = destructBetween(18.0f, 46.0f);
++            smoke.scale = destructBetween(0.18f, 0.36f);
++            smoke.growth = destructBetween(0.3f, 0.6f);
++            smoke.opacity = 0.75f;
++            smoke.color = destructNearest(34, 30, 28);
++            smoke.life = destructBetween(0.5f, 0.9f);
++            destructAddParticle(std::move(smoke));
++        }
++    }
++
++    // The crater's bottom cools, in small steps.
++    if (gNuke.age > kNukeHot && before < kNukeCold && (int)(before * 6.0f) != (int)(gNuke.age * 6.0f) && destructCurrentScars() != nullptr) {
++        for (const NukeScar& scar : *destructCurrentScars()) {
++            const CraterArt* crater = destructCraterOf(scar);
++            if (crater != nullptr && destructIsNew(scar)) {
++                Rect pool = { centerX - crater->rim * 2 / 3, centerY, centerX + crater->rim * 2 / 3, centerY + crater->rim / 2 };
++                tileWindowRefreshRect(&pool, gElevation);
++            }
++        }
++    }
++
++    // Small fires after it.
++    for (const NukeFire& fire : gNuke.fires) {
++        int x;
++        int y;
++        if (gNuke.age < 2.6f || gNuke.age > fire.until || destructBetween(0.0f, 1.0f) > dt * 13.0f || !destructTileCenter(fire.tile, gNuke.elevation, &x, &y)
++            || !shown(x + (int)fire.x, y + (int)fire.y) || destructMapBlocked()) {
++            continue;
++        }
++        const DestructSprite* sprite = destructSpriteVariant("puff");
++        if (sprite == nullptr) {
++            break;
++        }
++        float dying = std::min(1.0f, (fire.until - gNuke.age) / 8.0f);
++        Particle flame = destructNewParticle(PARTICLE_FIRE, fire.tile, gNuke.elevation);
++        flame.blast = DESTRUCT_BLAST_FIRE;
++        flame.sprite = sprite;
++        flame.frame = destructPick(sprite->frames);
++        flame.x = fire.x + destructBetween(-6.0f, 6.0f);
++        flame.y = fire.y + destructBetween(-2.0f, 2.0f);
++        flame.z = destructBetween(1.0f, 5.0f);
++        flame.vx = destructBetween(-3.0f, 9.0f);
++        flame.vz = destructBetween(18.0f, 42.0f);
++        flame.scale = destructBetween(0.11f, 0.25f) * dying;
++        flame.growth = 0.05f;
++        flame.life = destructBetween(0.35f, 0.75f);
++        flame.color = destructNearest(52, 48, 45);
++        destructAddParticle(std::move(flame));
++        if (destructPick(4) == 0) {
++            destructSmoke(fire.tile, gNuke.elevation, fire.x, fire.y, 16.0f, destructNearest(58, 54, 50), 0.45f, 0.22f, 0.0f, destructBetween(1.6f, 3.0f));
++        }
++    }
++}
++
++bool destructLayerShown()
++{
++    return gDestructInitialized && destructNukeShows() && gNuke.elevation == gElevation && !isoIsDisabled();
++}
++
++// As many windows as the engine can have.
++static constexpr int kWindows = 50;
++
++void destructRenderLayer(const uint32_t* source, uint32_t* pixels, int pitch, int width, int height)
++{
++    if (!destructLayerShown()) {
++        return;
++    }
++
++    CloudView view;
++    if (!destructTileCenter(gNuke.tile, gNuke.elevation, &(view.x), &(view.y))) {
++        return;
++    }
++    view.age = gNuke.age;
++    view.film = gNuke.film;
++    view.flash = gDestructConfig.flash;
++    view.shakeX = 0;
++    view.shakeY = 0;
++    float shaken = gNuke.age - kNukeShake;
++    if (gDestructConfig.shake && shaken > 0.0f) {
++        float blow = std::max(0.0f, 1.0f - shaken / 1.3f);
++        float amplitude = 9.0f * blow * blow + 1.8f * std::max(0.0f, 1.0f - shaken / 7.0f) + cloudShake(gNuke.age);
++        destructShakeAt(amplitude, gNuke.age, &(view.shakeX), &(view.shakeY));
++    }
++
++    const int rows = height;
++    width = std::min(width, gDestructWidth);
++    height = std::min(height, gDestructHeight);
++    std::vector<CloudPiece> pieces;
++    for (const Particle& particle : gParticles) {
++        if (particle.kind != PARTICLE_SLAB || particle.suck <= 0.0f || particle.age <= particle.suck) {
++            continue;
++        }
++        int anchorX;
++        int anchorY;
++        if (!destructTileCenter(particle.anchor, particle.elevation, &anchorX, &anchorY)) {
++            continue;
++        }
++        // The wind makes them as small as the cloud.
++        float size = 1.0f - (1.0f - cloudWind()) * std::min(1.0f, (particle.age - particle.suck) / 0.6f);
++        float x = anchorX + particle.x;
++        float y = anchorY + particle.y;
++        int tile = tileFromScreenXY((int)x, (int)y, particle.elevation);
++        float light = destructLightAt(particle.elevation, tile != -1 ? tile : particle.anchor) / 128.0f;
++        pieces.push_back({ particle.pixels.data(), particle.width, particle.height, x, y - particle.z, particle.angle, particle.tip, light * (0.62f + 0.5f * fabsf(cosf(particle.tip))), size, particle.y - particle.goY });
++    }
++    destructPrepareColors();
++    // Only the palette on the screen has the glowing colors.
++    cloudRender(source, pixels, pitch, width, height, view, pieces, _getSystemPalette());
++    // The bar below the map.
++    std::copy(source + (size_t)height * pitch, source + (size_t)rows * pitch, pixels + (size_t)height * pitch);
++
++    // The windows that lie over the map stay clear of it.
++    for (int window = 1; window < kWindows; window++) {
++        const Window* over = windowGetWindow(window);
++        if (over == nullptr || window == gIsoWindow || (over->flags & WINDOW_HIDDEN) != 0) {
++            continue;
++        }
++        int left = std::max(over->rect.left, 0);
++        int right = std::min(over->rect.right, width - 1);
++        for (int y = std::max(over->rect.top, 0); y <= std::min(over->rect.bottom, height - 1) && left <= right; y++) {
++            size_t row = (size_t)y * pitch;
++            std::copy(source + row + left, source + row + right + 1, pixels + row + left);
++        }
++    }
++}
++
 +static void destructTick()
 +{
 +    if (!gDestructInitialized) {
@@ -4041,13 +6176,19 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    // Paused with the map, as the game's own animations are: under the
 +    // inventory, the Pip-Boy, dialog and the world map.
 +    if (isoIsDisabled()) {
++        destructNukePause();
 +        return;
 +    }
-+    if (gParticles.empty() && !gFlashDirty && !gBeam.active && !gMeteor.active) {
++    if (gParticles.empty() && !gFlashDirty && !gBeam.active && !gMeteor.active && !gNuke.active) {
 +        return;
 +    }
 +    if (dt <= 0.0f) {
 +        return;
++    }
++    if (gNuke.active) {
++        gNuke.film += dt;
++        dt *= cloudPace(gNuke.age);
++        destructNukeTick(dt);
 +    }
 +
 +    Rect dirty;
@@ -4102,7 +6243,10 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +        }
 +    }
 +
-+    if (anyDirty) {
++    if (gNuke.redraw) {
++        gNuke.redraw = false;
++        tileWindowRefresh();
++    } else if (anyDirty) {
 +        tileWindowRefreshRect(&dirty, gElevation);
 +    }
 +}
@@ -4122,6 +6266,8 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    gMeteor.active = false;
 +    gMeteor.hasDrawn = false;
 +    gMeteorImpactTile = -1;
++    destructNukeStop();
++    gScarChunks.clear();
 +}
 +
 +void destructInit()
@@ -4136,6 +6282,9 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +        return;
 +    }
 +    destructLoadSprites();
++    destructLoadCraters();
++    // Never moves in memory: a burning piece adds smoke while it is stepped.
++    gParticles.reserve(kMaxParticles);
 +
 +    gDestructBuffer = windowGetBuffer(gIsoWindow);
 +    gDestructWidth = windowGetWidth(gIsoWindow);
@@ -4149,6 +6298,7 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    gDestructInitialized = gDestructBuffer != nullptr;
 +    if (gDestructInitialized) {
 +        tickersAdd(destructTick);
++        tickersAdd(bombTick);
 +    }
 +}
 +
@@ -4159,9 +6309,12 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    }
 +
 +    tickersRemove(destructTick);
++    tickersRemove(bombTick);
 +    destructClearEffects();
++    cloudEnd();
 +    gDestructDecals.clear();
 +    gDestructSprites.clear();
++    gCraterArts.clear();
 +    gDestructInitialized = false;
 +}
 +
@@ -4171,6 +6324,7 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    gDestructDecals.clear();
 +    gDestructDamage.clear();
 +    gDestructRoofs.clear();
++    gDestructScars.clear();
 +    gDamageIndexDirty = true;
 +}
 +
@@ -4179,6 +6333,18 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    destructClearEffects();
 +    gDestructMap = destructMapKey(gMapHeader.name);
 +    gDamageIndexDirty = true;
++    gNukeSweep = true;
++    bombMapEnter();
++}
++
++void destructMapSave(bool leaving)
++{
++    // Whoever leaves in time is out of the wave's reach.
++    gNuke.behind = gNuke.behind || leaving;
++    destructNukeFinish();
++    if (leaving) {
++        destructNukeTellDeath();
++    }
 +}
 +
 +void destructMapForget(const char* mapName)
@@ -4190,6 +6356,7 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    gDestructDecals.erase(destructMapKey(mapName));
 +    gDestructDamage.erase(destructMapKey(mapName));
 +    gDestructRoofs.erase(destructMapKey(mapName));
++    gDestructScars.erase(destructMapKey(mapName));
 +    gDamageIndexDirty = true;
 +}
 +
@@ -4330,6 +6497,22 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +        }
 +    }
 +
++    uint32_t scarMapCount = (uint32_t)gDestructScars.size();
++    fileWrite(&scarMapCount, 4, 1, stream);
++    for (const auto& entry : gDestructScars) {
++        uint16_t nameLength = (uint16_t)entry.first.size();
++        uint32_t count = (uint32_t)entry.second.size();
++        fileWrite(&nameLength, 2, 1, stream);
++        fileWrite(entry.first.data(), 1, nameLength, stream);
++        fileWrite(&count, 4, 1, stream);
++        for (const NukeScar& scar : entry.second) {
++            int32_t numbers[3] = { scar.elevation, scar.tile, scar.crater };
++            fileWrite(numbers, 4, 3, stream);
++            fileWrite(&(scar.seed), 4, 1, stream);
++            fileWrite(scar.shadows.data(), 2, scar.shadows.size(), stream);
++        }
++    }
++
 +    fileClose(stream);
 +}
 +
@@ -4339,7 +6522,9 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    gDestructDecals.clear();
 +    gDestructDamage.clear();
 +    gDestructRoofs.clear();
++    gDestructScars.clear();
 +    gDamageIndexDirty = true;
++    gNukeSweep = true;
 +
 +    if (!gDestructInitialized) {
 +        return;
@@ -4510,6 +6695,34 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +        }
 +    }
 +
++    uint32_t scarMapCount = 0;
++    if (ok && fileRead(&scarMapCount, 4, 1, stream) != 1) {
++        scarMapCount = 0;
++    }
++    for (uint32_t map = 0; ok && map < scarMapCount; map++) {
++        uint16_t nameLength;
++        uint32_t count;
++        char name[256];
++        ok = fileRead(&nameLength, 2, 1, stream) == 1 && nameLength < sizeof(name) && fileRead(name, 1, nameLength, stream) == nameLength && fileRead(&count, 4, 1, stream) == 1;
++        if (!ok) {
++            break;
++        }
++        name[nameLength] = '\0';
++
++        for (uint32_t index = 0; ok && index < count; index++) {
++            int32_t numbers[3];
++            NukeScar scar;
++            scar.shadows.resize(kNukeShadows * 2);
++            ok = fileRead(numbers, 4, 3, stream) == 3 && fileRead(&(scar.seed), 4, 1, stream) == 1 && fileRead(scar.shadows.data(), 2, scar.shadows.size(), stream) == scar.shadows.size();
++            scar.elevation = numbers[0];
++            scar.tile = numbers[1];
++            scar.crater = numbers[2];
++            if (ok && elevationIsValid(scar.elevation) && tileIsValid(scar.tile)) {
++                gDestructScars[name].push_back(std::move(scar));
++            }
++        }
++    }
++
 +    fileClose(stream);
 +}
 +
@@ -4546,13 +6759,22 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +
 +    // The palette as shown, with its animated entries.
 +    unsigned char* palette = _getSystemPalette();
++    std::vector<uint32_t> picture((size_t)gDestructWidth * gDestructHeight);
++    for (int y = 0; y < gDestructHeight; y++) {
++        for (int x = 0; x < gDestructWidth; x++) {
++            const unsigned char* color = palette + gDestructBuffer[y * gDestructPitch + x] * 3;
++            picture[(size_t)y * gDestructWidth + x] = (color[0] * 4) << 16 | (color[1] * 4) << 8 | (color[2] * 4);
++        }
++    }
++    std::vector<uint32_t> finished = picture;
++    destructRenderLayer(picture.data(), finished.data(), gDestructWidth, gDestructWidth, gDestructHeight);
 +    std::vector<unsigned char> row(rowSize, 0);
 +    for (int y = gDestructHeight - 1; y >= 0; y--) {
 +        for (int x = 0; x < gDestructWidth; x++) {
-+            unsigned char color = gDestructBuffer[y * gDestructPitch + x];
-+            row[x * 3] = (unsigned char)(palette[color * 3 + 2] * 4);
-+            row[x * 3 + 1] = (unsigned char)(palette[color * 3 + 1] * 4);
-+            row[x * 3 + 2] = (unsigned char)(palette[color * 3] * 4);
++            uint32_t color = finished[(size_t)y * gDestructWidth + x];
++            row[x * 3] = (unsigned char)color;
++            row[x * 3 + 1] = (unsigned char)(color >> 8);
++            row[x * 3 + 2] = (unsigned char)(color >> 16);
 +        }
 +        fwrite(row.data(), 1, rowSize, stream);
 +    }
@@ -4583,6 +6805,128 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +    }
 +}
 +
++// What is on the map by distance from `tile`: in the bare ground, the ruins
++// and beyond.
++void destructTestNukeCount(const char* when, int tile, int elevation)
++{
++    int centerX;
++    int centerY;
++    if (!destructTileCenter(tile, elevation, &centerX, &centerY)) {
++        return;
++    }
++    struct Zone {
++        int living = 0;
++        int bodies = 0;
++        int walls = 0;
++        int scenery = 0;
++        int items = 0;
++        int exits = 0;
++        int blockers = 0;
++        int other = 0;
++        int hidden = 0;
++        int scripts = 0;
++        int blocking = 0;
++        int roofs = 0;
++    } zones[3];
++    const char* names[3] = { "bare", "ruins", "beyond" };
++    auto zoneOf = [&](float distance) {
++        return distance <= kNukeBare ? 0 : (distance <= kNukeRuins ? 1 : 2);
++    };
++    for (Object* object = objectFindFirstAtElevation(elevation); object != nullptr; object = objectFindNextAtElevation()) {
++        if (object == gDude || object->pid == -1) {
++            continue;
++        }
++        int number = zoneOf(destructNukeDistance(object->tile, elevation, centerX, centerY));
++        Zone& zone = zones[number];
++        int type = PID_TYPE(object->pid);
++        bool hidden = (object->flags & OBJECT_HIDDEN) != 0;
++        if (type == OBJ_TYPE_CRITTER && !critterIsDead(object)) {
++            zone.living++;
++        }
++        zone.scripts += object->sid != -1;
++        if (hidden) {
++            zone.hidden++;
++            continue;
++        }
++        zone.blocking += (object->flags & OBJECT_NO_BLOCK) == 0 && type != OBJ_TYPE_MISC && type != OBJ_TYPE_ITEM;
++        zone.bodies += type == OBJ_TYPE_CRITTER && critterIsDead(object);
++        zone.walls += type == OBJ_TYPE_WALL;
++        zone.scenery += type == OBJ_TYPE_SCENERY;
++        zone.items += type == OBJ_TYPE_ITEM;
++        zone.exits += isExitGridPid(object->pid);
++        zone.blockers += object->pid == kScrollBlockPid;
++        if (type == OBJ_TYPE_MISC && !isExitGridPid(object->pid) && object->pid != kScrollBlockPid) {
++            zone.other++;
++            fprintf(stderr, "destruct:   other %08x at %d (%s)\n", object->pid, object->tile, names[number]);
++        }
++        if (number == 0 && !destructNukeKeeps(object)) {
++            fprintf(stderr, "destruct:   standing %08x sid %d flags %08x at %d\n", object->pid, object->sid, object->flags, object->tile);
++        }
++    }
++    for (int square = 0; square < SQUARE_GRID_SIZE; square++) {
++        int x;
++        int y;
++        if (((_square[elevation]->field_0[square] >> 16) & 0xFFF) != 1 && squareTileToRoofScreenXY(square, &x, &y, elevation) == 0) {
++            zones[zoneOf(hypotf((float)(x + 40 - centerX), (float)(y + 18 + kRoofHeight - centerY) * 2.0f))].roofs++;
++        }
++    }
++    for (int number = 0; number < 3; number++) {
++        const Zone& zone = zones[number];
++        fprintf(stderr, "destruct: %s, %s: living %d, bodies %d, walls %d, scenery %d, items %d, roof squares %d, exit grids %d, scroll blockers %d, other %d; hidden %d, with a script %d, blocking %d\n", when, names[number],
++            zone.living, zone.bodies, zone.walls, zone.scenery, zone.items, zone.roofs, zone.exits, zone.blockers, zone.other, zone.hidden, zone.scripts, zone.blocking);
++    }
++    // The same for the same ruins, in whatever order they came to be.
++    uint32_t ruins = 0;
++    int damaged = 0;
++    if (const std::vector<Damage>* list = destructCurrentDamage()) {
++        for (const Damage& damage : *list) {
++            uLong crc = crc32(0L, (const Bytef*)&(damage.tile), sizeof(damage.tile));
++            crc = crc32(crc, (const Bytef*)&(damage.fid), sizeof(damage.fid));
++            ruins += (uint32_t)crc32(crc, damage.mask.data(), (uInt)damage.mask.size());
++            damaged++;
++        }
++    }
++    uint32_t roofs = 0;
++    for (const auto& [square, damage] : gDestructRoofs[gDestructMap]) {
++        roofs += (uint32_t)crc32(crc32(0L, (const Bytef*)&square, sizeof(square)), damage.mask.data(), (uInt)damage.mask.size());
++    }
++    fprintf(stderr, "destruct: %s, ruins: %d, sum %08x, roofs %d, sum %08x\n", when, damaged, ruins, (int)gDestructRoofs[gDestructMap].size(), roofs);
++    fprintf(stderr, "destruct: %s, player: tile %d, distance %.0f, hp %d, dead %d, hidden %d\n", when, gDude->tile, destructNukeDistance(gDude->tile, elevation, centerX, centerY), critterGetHitPoints(gDude), critterIsDead(gDude) ? 1 : 0, (gDude->flags & OBJECT_HIDDEN) != 0 ? 1 : 0);
++}
++
++// What leads to other maps and levels within `reach` ground pixels of `tile`.
++std::vector<Object*> destructTestWays(int tile, int elevation, float reach)
++{
++    std::vector<Object*> ways;
++    int centerX;
++    int centerY;
++    if (destructTileCenter(tile, elevation, &centerX, &centerY)) {
++        for (Object* object = objectFindFirstAtElevation(elevation); object != nullptr; object = objectFindNextAtElevation()) {
++            if ((object->flags & OBJECT_HIDDEN) == 0 && destructNukeDistance(object->tile, elevation, centerX, centerY) <= reach && destructLeadsAway(object)) {
++                ways.push_back(object);
++            }
++        }
++    }
++    return ways;
++}
++
++// Tiles that take the player to other maps and levels when he walks on them.
++std::vector<int> destructTestTriggers(int tile, int elevation, float reach)
++{
++    std::vector<int> triggers;
++    int centerX;
++    int centerY;
++    if (destructTileCenter(tile, elevation, &centerX, &centerY)) {
++        for (Script* script = scriptGetFirstSpatialScript(elevation); script != nullptr; script = scriptGetNextSpatialScript()) {
++            int place = builtTileGetTile(script->sp.built_tile);
++            if (script->index != -1 && destructNukeDistance(place, elevation, centerX, centerY) <= reach && destructScriptLeads(script->index & 0xFFFFFF)) {
++                triggers.push_back(place);
++            }
++        }
++    }
++    return triggers;
++}
++
 +int destructTestDecalCount()
 +{
 +    auto it = gDestructDecals.find(gDestructMap);
@@ -4598,12 +6942,16 @@ index 0000000000000000000000000000000000000000..4a3485cd8aa3dc0ac3b1e34503806d4a
 +} // namespace fallout
 diff --git a/src/destruct.h b/src/destruct.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..afae36a08894467d0d5cf88f0b17f804fa97ade6
+index 0000000000000000000000000000000000000000..ba0a00275681546d9672a726e0d026f90e446467
 --- /dev/null
 +++ b/src/destruct.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,115 @@
 +#ifndef FALLOUT_DESTRUCT_H_
 +#define FALLOUT_DESTRUCT_H_
++
++#include <stdint.h>
++
++#include <vector>
 +
 +#include "geometry.h"
 +#include "obj_types.h"
@@ -4621,6 +6969,9 @@ index 0000000000000000000000000000000000000000..afae36a08894467d0d5cf88f0b17f804
 +// `wrecked-fallout-2/`. Damage, craters and grounded debris are kept per map,
 +// in DESTRUCT.DAT next to the save game.
 +void destructInit();
++bool destructIsEnabled();
++// Whether K gives the player nuclear bombs.
++bool destructNukeAllowed();
 +void destructExit();
 +// A new game: forgets every map's craters and debris.
 +void destructReset();
@@ -4633,6 +6984,8 @@ index 0000000000000000000000000000000000000000..afae36a08894467d0d5cf88f0b17f804
 +
 +// After a map is loaded, and when the player leaves a map that isn't saved.
 +void destructMapEnter();
++// Before the map is saved, with the game or when the player leaves it.
++void destructMapSave(bool leaving);
 +void destructMapForget(const char* mapName);
 +// The slot's folder, as for SAVE.DAT.
 +void destructSave(const char* directory);
@@ -4652,8 +7005,20 @@ index 0000000000000000000000000000000000000000..afae36a08894467d0d5cf88f0b17f804
 +// G: a meteor at the mouse cursor, or at `tile`.
 +void destructMeteorAtCursor();
 +void destructMeteorAt(int tile, int elevation);
++// A nuclear bomb at `tile`: burns two screens of the map bare, ruins the
++// next half a screen and kills everyone there, the player too.
++void destructNukeAt(int tile, int elevation);
++// The same on the map the player is leaving: all of it at once, unseen, and
++// the player is out of its reach.
++void destructNukeBehind(int tile, int elevation);
++// Whether the explosion is still in the air.
++bool destructNukeShows();
 +// From the game loop: sets off the beam's blasts and the meteor's impact.
 +void destructGameUpdate();
++// After each turn of a fight: a bomb's wave goes on.
++void destructCombatUpdate();
++// Whether a bomb has got to the player, who dies in a moment or just has.
++bool destructPlayerDying();
 +
 +// Called by the map renderer: the ground marks after the floor, the flying
 +// pieces grounded on `tile` after its objects, the flash after all objects.
@@ -4669,11 +7034,25 @@ index 0000000000000000000000000000000000000000..afae36a08894467d0d5cf88f0b17f804
 +// The same for the roof of a square.
 +const unsigned char* destructDamagedRoof(int elevation, int square, int fid, const unsigned char* data, int width, int height);
 +
++// The finished picture `source` with the explosion of a nuclear bomb over it,
++// into `pixels`: 32 bits a pixel, `pitch` pixels a row in both. Only the part
++// the map is on is written.
++bool destructLayerShown();
++void destructRenderLayer(const uint32_t* source, uint32_t* pixels, int pitch, int width, int height);
++
++// Whether `tile` is in a bomb's crater, and whether there is one that the
++// object has to walk around: what is in it already can walk out.
++bool destructInCrater(int tile, int elevation);
++bool destructKeepsOut(Object* object);
++
 +// How far the presented screen is shaken, in screen pixels.
 +void destructShakeOffset(int* x, int* y);
 +
 +#ifdef WRECKED_TEST
 +bool destructTestSnapshot(const char* path);
++void destructTestNukeCount(const char* when, int tile, int elevation);
++std::vector<Object*> destructTestWays(int tile, int elevation, float reach);
++std::vector<int> destructTestTriggers(int tile, int elevation, float reach);
 +int destructTestDecalCount();
 +int destructTestParticleCount();
 +void destructTestDumpDamage(const char* directory);

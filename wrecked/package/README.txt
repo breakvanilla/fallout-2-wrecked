@@ -8,6 +8,8 @@ Two extra keys, with the mouse cursor on the map:
 - G: a meteor falls on the cursor, does 100 to 200 damage to everyone within 6 hexes and breaks the walls there.
 Both are the game's own explosions: they throw people back and hurt everyone near, you too.
 
+K puts a tactical nuclear bomb in your inventory. Use it like dynamite. It destroys everything around it, quest items too, so save first.
+
 To see the keys in the game, press Esc and choose WRECKED. The menu says what each key does.
 
 WHAT YOU NEED
@@ -26,7 +28,7 @@ INSTALL
 
 SETTINGS
 
-Open wrecked-fallout-2/wrecked.ini in a text editor to turn each part on or off: walls, scenery, craters, screen shake and flash, the beam and the meteor. Each setting is explained in the file. Restart the game after a change.
+Open wrecked-fallout-2/wrecked.ini in a text editor to turn each part on or off: walls, scenery, craters, screen shake and flash, the beam, the meteor and the nuclear bomb. Each setting is explained in the file. Restart the game after a change.
 
 SAVES
 
@@ -42,6 +44,6 @@ Report them at https://github.com/breakvanilla/fallout-2-wrecked/issues, with yo
 
 LICENCES AND SOURCE
 
-Wrecked Fallout 2 is a modified version of Fallout 2 Community Edition (fallout2-ce) by Alexander Batalov, https://github.com/alexbatalov/fallout2-ce, used under its Sustainable Use License in LICENSE-fallout2-ce.md. The source of the mod is at https://github.com/breakvanilla/fallout-2-wrecked. The program also uses SDL2 and zlib (zlib licence), fpattern (MIT) and the MinGW-w64 runtime; their licences are in wrecked-fallout-2/LICENSES.
+Wrecked Fallout 2 is a modified version of Fallout 2 Community Edition (fallout2-ce) by Alexander Batalov, https://github.com/alexbatalov/fallout2-ce, used under its Sustainable Use License in LICENSE-fallout2-ce.md. The source of the mod is at https://github.com/breakvanilla/fallout-2-wrecked. The program also uses SDL2 and zlib (zlib licence), fpattern and pl_mpeg (MIT) and the MinGW-w64 runtime; their licences are in wrecked-fallout-2/LICENSES.
 
 The mod has no files from the original game. Fallout 2 is a trademark of Bethesda Softworks. This is a free fan mod, not made or endorsed by Bethesda.

@@ -119,10 +119,22 @@ index 8671df32c7951b937cf76a305b66fc2a90f3f9c8..603a70d91e60b23c3df368e903ba6727
  #else
      if (findData->dir != nullptr) {
 diff --git a/src/input.cc b/src/input.cc
-index 33acd6e4deb33c73317e1928f8d624e89f566a57..59745b05638099b18083fc865d00bcc83c56df6d 100644
+index 33acd6e4deb33c73317e1928f8d624e89f566a57..88099c01b6d7701dc6864b09a67559344d1741c8 100644
 --- a/src/input.cc
 +++ b/src/input.cc
-@@ -918,13 +918,21 @@ void _GNW95_process_message()
+@@ -401,6 +401,11 @@ int screenshotHandlerDefaultImpl(int width, int height, unsigned char* data, uns
+         return -1;
+     }
+ 
++    // Wrecked Fallout 2: a bomb's explosion has more colors than the palette.
++    if (renderIsLayered()) {
++        return renderSaveLayered(fileName) ? 0 : -1;
++    }
++
+     stream = compat_fopen(fileName, "wb");
+     if (stream == nullptr) {
+         return -1;
+@@ -918,13 +923,21 @@ void _GNW95_process_message()
              handleMouseEvent(&e);
              break;
          case SDL_FINGERDOWN:

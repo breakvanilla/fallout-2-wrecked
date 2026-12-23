@@ -1,8 +1,24 @@
 diff --git a/src/item.cc b/src/item.cc
-index 1b0643a79cfc19446679291c62b61e3fb56d124a..62d797db4ef05244f13de6272c5693b6b24a41fb 100644
+index 1b0643a79cfc19446679291c62b61e3fb56d124a..e14dc8f9bddb29fc2d5b1af774f6a5d5e36d5104 100644
 --- a/src/item.cc
 +++ b/src/item.cc
-@@ -3499,28 +3499,31 @@ bool explosiveSetDamage(int pid, int minDamage, int maxDamage)
+@@ -8,6 +8,7 @@
+ #include "animation.h"
+ #include "art.h"
+ #include "automap.h"
++#include "bomb.h"
+ #include "combat.h"
+ #include "critter.h"
+ #include "debug.h"
+@@ -3398,6 +3399,7 @@ static void explosionsReset()
+     }
+ 
+     gExplosives.clear();
++    explosiveAdd(PROTO_ID_NUCLEAR_BOMB_I, PROTO_ID_NUCLEAR_BOMB_II, 0, 0);
+ 
+     explosionSettingsReset();
+ }
+@@ -3499,28 +3501,31 @@ bool explosiveSetDamage(int pid, int minDamage, int maxDamage)
      return false;
  }
  

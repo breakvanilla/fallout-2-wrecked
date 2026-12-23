@@ -1,9 +1,12 @@
 diff --git a/src/main.cc b/src/main.cc
-index ee67a0a437476a82e4a9b4483aef5607a8437e3d..1baab6c70f614e89bfe4a8a8831eb5fc5f4f0a55 100644
+index ee67a0a437476a82e4a9b4483aef5607a8437e3d..f5ce44fa016965e88518f10b1927e5dea54085d1 100644
 --- a/src/main.cc
 +++ b/src/main.cc
-@@ -3,21 +3,33 @@
+@@ -1,23 +1,37 @@
+ #include "main.h"
+ 
  #include <limits.h>
++#include <math.h>
  #include <string.h>
  
 +#include <algorithm>
@@ -29,6 +32,7 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..1baab6c70f614e89bfe4a8a8831eb5fc
  #include "game_mouse.h"
  #include "game_movie.h"
  #include "game_sound.h"
++#include "game_vars.h"
  #include "input.h"
 +#include "interface.h"
 +#include "inventory.h"
@@ -36,7 +40,7 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..1baab6c70f614e89bfe4a8a8831eb5fc
  #include "kb.h"
  #include "loadsave.h"
  #include "mainmenu.h"
-@@ -28,11 +40,13 @@
+@@ -28,11 +42,13 @@
  #include "platform_compat.h"
  #include "preferences.h"
  #include "proto.h"
@@ -50,7 +54,7 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..1baab6c70f614e89bfe4a8a8831eb5fc
  #include "svga.h"
  #include "text_font.h"
  #include "window.h"
-@@ -70,9 +84,49 @@ static bool _main_show_death_scene = false;
+@@ -70,9 +86,645 @@ static bool _main_show_death_scene = false;
  // 0x614838
  static bool _main_death_voiceover_done;
  
@@ -65,6 +69,602 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..1baab6c70f614e89bfe4a8a8831eb5fc
 +        _obj_disconnect(item, &rect);
 +    }
 +    return rc;
++}
++
++// Pictures of the map around `tile`, `columns` by `rows` views side by side:
++// PREFIX_X_Y.bmp, where X, Y is the view's top left from the center of `tile`.
++static void destructTestSurvey(int tile, int columns, int rows, const char* prefix)
++{
++    int oldCenter = gCenterTile;
++    int stepX = 1184;
++    int stepY = 528;
++    for (int row = 0; row < rows; row++) {
++        for (int column = 0; column < columns; column++) {
++            tileSetCenter(tile, TILE_SET_CENTER_REFRESH_WINDOW | TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS);
++            int x;
++            int y;
++            tileToScreenXY(tile, &x, &y, gElevation);
++            // The nearest center the map's edge allows.
++            for (float reach = 1.0f; reach > 0.0f; reach -= 0.02f) {
++                int center = tileFromScreenXY(x + 16 + (int)((column * 2 - columns + 1) * stepX / 2 * reach), y + 8 + (int)((row * 2 - rows + 1) * stepY / 2 * reach), gElevation);
++                if (tileIsValid(center) && tileSetCenter(center, TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS) == 0) {
++                    break;
++                }
++            }
++            tileWindowRefresh();
++            tileToScreenXY(tile, &x, &y, gElevation);
++            char path[512];
++            snprintf(path, sizeof(path), "%s_%d_%d.bmp", prefix, -(x + 16), -(y + 8));
++            destructTestSnapshot(path);
++        }
++    }
++    tileSetCenter(oldCenter, TILE_SET_CENTER_REFRESH_WINDOW | TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS);
++}
++
++static void destructTestDescribeWay(const char* when, Object* way)
++{
++    Script* script;
++    char name[64] = "no script";
++    if (way->sid != -1 && scriptGetScript(way->sid, &script) != -1) {
++        scriptsGetFileName(script->index & 0xFFFFFF, name, sizeof(name));
++    }
++    Proto* proto;
++    int kind = PID_TYPE(way->pid) == OBJ_TYPE_SCENERY && protoGetProto(way->pid, &proto) != -1 ? proto->scenery.type : -1;
++    int grid = 999;
++    for (Object* object = objectFindFirstAtElevation(way->elevation); object != nullptr; object = objectFindNextAtElevation()) {
++        if (isExitGridPid(object->pid)) {
++            grid = std::min(grid, tileDistanceBetween(object->tile, way->tile));
++        }
++    }
++    fprintf(stderr, "destruct: %s: map %d, elevation %d, tile %d: %08x \"%s\", scenery type %d, %s, exit grid %d hexes away\n", when, mapGetCurrentMap(), way->elevation, way->tile, way->pid, objectGetName(way), kind, name, grid);
++}
++
++// Every way to another map or level on the maps of DESTRUCT_TEST_LIST, commas
++// between them.
++static void destructTestListWays()
++{
++    std::string maps = getenv("DESTRUCT_TEST_LIST");
++    for (size_t start = 0; start < maps.size();) {
++        size_t end = std::min(maps.find(',', start), maps.size());
++        std::string name = maps.substr(start, end - start);
++        start = end + 1;
++        int map = wmMapMatchNameToIdx(name.data());
++        if (map == -1 || mapLoadById(map) == -1) {
++            continue;
++        }
++        for (int elevation = 0; elevation < ELEVATION_COUNT; elevation++) {
++            for (Object* way : destructTestWays(20100, elevation, 1e8f)) {
++                destructTestDescribeWay(name.c_str(), way);
++            }
++            for (int trigger : destructTestTriggers(20100, elevation, 1e8f)) {
++                fprintf(stderr, "destruct: %s: map %d, elevation %d, tile %d: trigger\n", name.c_str(), map, elevation, trigger);
++            }
++        }
++    }
++}
++
++static constexpr int kRopePid = 127;
++
++// A place `most` hexes or less from `tile` with a way there on foot, where the
++// player then stands; -1 for none.
++static int destructTestApproach(int tile, int elevation, int most, int* steps)
++{
++    for (int away = most; away > 1; away--) {
++        for (int rotation = 0; rotation < ROTATION_COUNT; rotation++) {
++            int candidate = tileGetTileInDirection(tile, rotation, away);
++            if (_obj_blocking_at(gDude, candidate, elevation) != nullptr) {
++                continue;
++            }
++            objectSetLocation(gDude, candidate, elevation, nullptr);
++            *steps = pathfinderFindPath(gDude, candidate, tile, nullptr, 0, _obj_blocking_at);
++            if (*steps > 0) {
++                return candidate;
++            }
++        }
++    }
++    return -1;
++}
++
++// Presses an elevator's buttons.
++static void destructTestElevatorTick()
++{
++    static int key = 0;
++    if (SDL_GetTicks64() % 10 == 0) {
++        enqueueInputEvent('4' - key++ % 4);
++    }
++}
++
++// The game goes on until the player is on another map or level, or `frames`
++// have passed. Returns how many did.
++static int destructTestWaitAway(int map, int elevation, int frames)
++{
++    int frame = 0;
++    while (frame < frames && mapGetCurrentMap() == map && gDude->elevation == elevation) {
++        inputGetInput();
++        destructGameUpdate();
++        scriptsHandleRequests();
++        mapHandleTransition();
++        renderPresent();
++        SDL_Delay(8);
++        frame++;
++    }
++    return frame;
++}
++
++// The player walks to each way out within the blast around `tile`, uses it,
++// and comes back.
++static void destructTestUseWays(const char* when, int tile, int elevation)
++{
++    if (getenv("DESTRUCT_TEST_WAYS") == nullptr) {
++        return;
++    }
++    // As far as the ruins go.
++    const float reach = 1920.0f;
++    int map = mapGetCurrentMap();
++    size_t count = destructTestWays(tile, elevation, reach).size();
++    fprintf(stderr, "destruct: %s: %d ways out in the burnt zone\n", when, (int)count);
++    for (size_t index = 0; index < count; index++) {
++        // Looked for anew, as the map was loaded again.
++        std::vector<Object*> ways = destructTestWays(tile, elevation, reach);
++        if (index >= ways.size()) {
++            fprintf(stderr, "destruct: %s:   FAILED: gone\n", when);
++            break;
++        }
++        Object* way = ways[index];
++        destructTestDescribeWay(when, way);
++        int steps = 0;
++        int start = destructTestApproach(way->tile, elevation, 9, &steps);
++        if (start == -1) {
++            fprintf(stderr, "destruct: %s:   FAILED: no path to it\n", when);
++            continue;
++        }
++        // Some open first, some want luck, and wells want a rope. Elevators
++        // work by their triggers.
++        Proto* proto;
++        bool elevator = PID_TYPE(way->pid) == OBJ_TYPE_SCENERY && protoGetProto(way->pid, &proto) != -1 && proto->scenery.type == SCENERY_TYPE_ELEVATOR;
++        const int attempts = elevator ? 0 : 8;
++        for (int attempt = 1; attempt <= attempts; attempt++) {
++            Object* rope = nullptr;
++            if (attempt == attempts && (objectCreateWithPid(&rope, kRopePid) == -1 || destructTestGive(rope, 1) == -1)) {
++                break;
++            }
++            int used = rope != nullptr ? _action_use_an_item_on_object(gDude, way, rope) : _action_use_an_object(gDude, way);
++            int frame = destructTestWaitAway(map, elevation, 300);
++            bool away = mapGetCurrentMap() != map || gDude->elevation != elevation;
++            fprintf(stderr, "destruct: %s:   %s: use %d%s (%d) from tile %d, %d steps, %d frames: now map %d, elevation %d, tile %d\n", when, away ? "WORKS" : "not yet", attempt, rope != nullptr ? ", with a rope" : "", used, start, steps, frame, mapGetCurrentMap(), gDude->elevation, gDude->tile);
++            if (away) {
++                break;
++            }
++        }
++        if (mapGetCurrentMap() != map) {
++            mapLoadById(map);
++        }
++        objectSetLocation(gDude, start, elevation, nullptr);
++        mapSetElevation(elevation);
++        destructGameUpdate();
++    }
++
++    std::vector<int> triggers = destructTestTriggers(tile, elevation, reach);
++    fprintf(stderr, "destruct: %s: %d triggers in the burnt zone\n", when, (int)triggers.size());
++    tickersAdd(destructTestElevatorTick);
++    for (size_t index = 0; index < triggers.size() && index < 4; index++) {
++        int steps = 0;
++        int start = destructTestApproach(triggers[index], elevation, 9, &steps);
++        if (start == -1) {
++            fprintf(stderr, "destruct: %s:   FAILED: no path to the trigger at %d\n", when, triggers[index]);
++            continue;
++        }
++        // The elevator's keys may choose the level it is on.
++        int frame = 0;
++        bool away = false;
++        for (int attempt = 0; attempt < 5 && !away; attempt++) {
++            objectSetLocation(gDude, start, elevation, nullptr);
++            reg_anim_begin(ANIMATION_REQUEST_RESERVED);
++            animationRegisterMoveToTile(gDude, triggers[index], elevation, -1, 0);
++            reg_anim_end();
++            frame += destructTestWaitAway(map, elevation, 400);
++            away = mapGetCurrentMap() != map || gDude->elevation != elevation;
++        }
++        fprintf(stderr, "destruct: %s:   %s: walked %d steps to the trigger at %d, %d frames: now map %d, elevation %d, tile %d\n", when, away ? "WORKS" : "not yet", steps, triggers[index], frame, mapGetCurrentMap(), gDude->elevation, gDude->tile);
++        if (mapGetCurrentMap() != map) {
++            mapLoadById(map);
++        }
++        objectSetLocation(gDude, start, elevation, nullptr);
++        mapSetElevation(elevation);
++        destructGameUpdate();
++    }
++    tickersRemove(destructTestElevatorTick);
++}
++
++// Ground pixels between two tiles, as the bomb counts them.
++static float destructTestDistance(int tile, int other)
++{
++    int x1;
++    int y1;
++    int x2;
++    int y2;
++    tileToScreenXY(tile, &x1, &y1, gElevation);
++    tileToScreenXY(other, &x2, &y2, gElevation);
++    return hypotf((float)(x2 - x1), (y2 - y1) * 2.0f);
++}
++
++// The dead who still stand or block their hex.
++static void destructTestDeadStanding(const char* when, int tile)
++{
++    int dead = 0;
++    int standing = 0;
++    for (Object* object = objectFindFirstAtElevation(gElevation); object != nullptr; object = objectFindNextAtElevation()) {
++        if (object == gDude || PID_TYPE(object->pid) != OBJ_TYPE_CRITTER || !critterIsDead(object) || (object->flags & OBJECT_HIDDEN) != 0) {
++            continue;
++        }
++        dead++;
++        int anim = FID_ANIM_TYPE(object->fid);
++        fprintf(stderr, "destruct: %s: dead %08x at %d, anim %d\n", when, object->pid, object->tile, anim);
++        if (anim < ANIM_FALL_BACK || (object->flags & OBJECT_NO_BLOCK) == 0) {
++            standing++;
++            fprintf(stderr, "destruct: %s: STANDS DEAD: %08x at %d, distance %.0f, anim %d, flags %08x\n", when, object->pid, object->tile, destructTestDistance(tile, object->tile), anim, object->flags);
++        }
++    }
++    fprintf(stderr, "destruct: %s: %d dead in sight, %d of them stand or block, interface off %d\n", when, dead, standing, gameUiIsDisabled() ? 1 : 0);
++}
++
++// Blasts on a few people from 1280 to 1920 ground pixels away: DESTRUCT_TEST_EARLY
++// is "meteor", "beam" or "dynamite", or "marked" for dead who have not fallen.
++static void destructTestEarly(int tile)
++{
++    std::string kind = getenv("DESTRUCT_TEST_EARLY");
++    std::vector<int> tiles;
++    for (Object* object = objectFindFirstAtElevation(gElevation); object != nullptr; object = objectFindNextAtElevation()) {
++        float distance = destructTestDistance(tile, object->tile);
++        if (object != gDude && PID_TYPE(object->pid) == OBJ_TYPE_CRITTER && !critterIsDead(object) && (object->flags & OBJECT_HIDDEN) == 0 && distance > 1290.0f && distance < 1900.0f && tiles.size() < 5) {
++            tiles.push_back(object->tile);
++            if (kind == "marked") {
++                object->data.critter.hp = 0;
++                object->data.critter.combat.results |= DAM_DEAD;
++                // Every other one has fallen to pieces.
++                int remains = buildFid(OBJ_TYPE_CRITTER, object->fid & 0xFFF, ANIM_CHUNKS_OF_FLESH, (object->fid & 0xF000) >> 12, object->rotation + 1);
++                if (tiles.size() % 2 == 0 && artExists(remains)) {
++                    objectSetFid(object, remains, nullptr);
++                    object->flags |= OBJECT_NO_BLOCK;
++                    _obj_toggle_flat(object, nullptr);
++                }
++            }
++        }
++    }
++    for (int place : tiles) {
++        if (kind == "marked") {
++            continue;
++        }
++        if (kind == "meteor") {
++            destructMeteorAt(place, gElevation);
++        } else if (kind == "beam") {
++            destructBeamAt(place, gElevation, place);
++        } else {
++            fprintf(stderr, "destruct: dynamite at %d: %d\n", place, actionExplode(place, gElevation, 30, 60, nullptr, true));
++        }
++    }
++    fprintf(stderr, "destruct: %s on %d people\n", kind.c_str(), (int)tiles.size());
++}
++
++// Creatures wider than a hex, two kinds, on both sides of each edge.
++static std::vector<Object*> gTestLarge;
++static void destructTestPlaceLarge(int tile)
++{
++    int kinds = 0;
++    for (int pid = 0x1000001; pid < 0x1000200 && kinds < 2; pid++) {
++        Proto* proto;
++        if (protoGetProto(pid, &proto) == -1 || (proto->critter.flags & OBJECT_MULTIHEX) == 0) {
++            continue;
++        }
++        kinds++;
++        for (float edge : { 1280.0f, 1920.0f }) {
++            // Straight down the screen, the last hex within and the next.
++            int within = tile;
++            while (destructTestDistance(tile, tileGetTileInDirection(within, kinds == 1 ? ROTATION_SE : ROTATION_SW, 1)) <= edge) {
++                within = tileGetTileInDirection(within, kinds == 1 ? ROTATION_SE : ROTATION_SW, 1);
++            }
++            for (int place : { within, tileGetTileInDirection(within, kinds == 1 ? ROTATION_SE : ROTATION_SW, 1) }) {
++                Object* creature;
++                if (objectCreateWithPid(&creature, pid) == 0 && objectSetLocation(creature, place, gElevation, nullptr) == 0) {
++                    gTestLarge.push_back(creature);
++                }
++            }
++        }
++    }
++}
++
++static void destructTestTellLarge(int tile)
++{
++    for (Object* creature : gTestLarge) {
++        fprintf(stderr, "destruct: large %08x \"%s\" at %d, distance %.0f: dead %d, hidden %d, anim %d, blocks %d\n", creature->pid, objectGetName(creature), creature->tile, destructTestDistance(tile, creature->tile), critterIsDead(creature) ? 1 : 0, (creature->flags & OBJECT_HIDDEN) != 0 ? 1 : 0, FID_ANIM_TYPE(creature->fid), (creature->flags & OBJECT_NO_BLOCK) == 0 ? 1 : 0);
++    }
++}
++
++static Uint64 gTestFightStart;
++static int gTestFightLiving;
++
++static int destructTestLiving(int* experience)
++{
++    int living = 0;
++    for (Object* object = objectFindFirstAtElevation(gElevation); object != nullptr; object = objectFindNextAtElevation()) {
++        if (object != gDude && PID_TYPE(object->pid) == OBJ_TYPE_CRITTER && !critterIsDead(object) && (object->flags & OBJECT_HIDDEN) == 0) {
++            living++;
++            if (experience != nullptr) {
++                *experience += critterGetExp(object);
++            }
++        }
++    }
++    return living;
++}
++
++// The player ends every turn at once; a line whenever somebody died.
++static void destructTestFightTick()
++{
++    int living = destructTestLiving(nullptr);
++    Object* turn = _combat_whose_turn();
++    int ms = (int)(SDL_GetTicks64() - gTestFightStart);
++    if (living != gTestFightLiving) {
++        gTestFightLiving = living;
++        fprintf(stderr, "destruct: fight: %d ms, %d living, turn of %s, round %d\n", ms, living, turn == gDude ? "the player" : "somebody else", _combatNumTurns);
++    }
++    if (turn == gDude && SDL_GetTicks64() % 5 == 0) {
++        enqueueInputEvent(ms > 12000 ? KEY_RETURN : KEY_SPACE);
++    }
++}
++
++// A bomb in a fight, everyone within reach hit by the player before: the
++// experience at its end is that of everyone killed, once.
++static void destructTestFight(int tile, int elevation)
++{
++    int count = 0;
++    for (Object* object = objectFindFirstAtElevation(elevation); object != nullptr; object = objectFindNextAtElevation()) {
++        if (object != gDude && PID_TYPE(object->pid) == OBJ_TYPE_CRITTER && !critterIsDead(object) && (object->flags & OBJECT_HIDDEN) == 0 && count++ % 2 == 0) {
++            object->data.critter.combat.whoHitMe = gDude;
++            object->data.critter.combat.maneuver |= CRITTER_MANEUVER_ENGAGING;
++        }
++    }
++    int before = 0;
++    int living = destructTestLiving(&before);
++    int had = pcGetStat(PC_STAT_EXPERIENCE);
++    fprintf(stderr, "destruct: fight: %d living worth %d, %d hit by the player, who has %d\n", living, before, (count + 1) / 2, had);
++    gTestFightStart = SDL_GetTicks64();
++    gTestFightLiving = -1;
++    tickersAdd(destructTestFightTick);
++    destructNukeAt(tile, elevation);
++    _combat(nullptr);
++    tickersRemove(destructTestFightTick);
++    fprintf(stderr, "destruct: fight: out of it after %d ms, round %d\n", (int)(SDL_GetTicks64() - gTestFightStart), _combatNumTurns);
++    for (int frame = 0; frame < 300; frame++) {
++        inputGetInput();
++        destructGameUpdate();
++        renderPresent();
++        SDL_Delay(16);
++    }
++    int after = 0;
++    living = destructTestLiving(&after);
++    int got = pcGetStat(PC_STAT_EXPERIENCE) - had;
++    fprintf(stderr, "destruct: fight over: %d living worth %d; the player got %d for %d: %s\n", living, after, got, before - after, got == before - after ? "RIGHT" : "WRONG");
++}
++
++// A nuclear bomb at tile DESTRUCT_TEST_NUKE, or with "x,y" at that many screen
++// pixels from the player's tile, seen as the bomb will show it: ground zero
++// low in the middle of the view. DESTRUCT_TEST_PLAYER puts the player "x,y"
++// pixels from ground zero, and with DESTRUCT_TEST_DEATH the game goes on by
++// itself until the player dies. The map is counted before and after, and
++// pictured with DESTRUCT_TEST_SURVEY "columns,rows"; then with
++// DESTRUCT_TEST_EXIT the player leaves by an exit grid, with
++// DESTRUCT_TEST_SAVE the game is saved and loaded in that slot, and with
++// DESTRUCT_TEST_VISIT the map is left for that one and entered again.
++// With DESTRUCT_TEST_WAYS the player uses every way out in the burnt zone
++// after the blast, after the load and after the visit.
++// With DESTRUCT_TEST_SAVE_AT the game is saved that many frames after the
++// flash, and with DESTRUCT_TEST_FIGHT the bomb falls in a fight.
++// DESTRUCT_TEST_MAP: the map to go to first; DESTRUCT_TEST_WAYS=2 uses the
++// ways out before the blast too; with DESTRUCT_TEST_CALM everybody is
++// dead and no bomb falls.
++// DESTRUCT_TEST_EARLY hits people with other blasts just before the wave,
++// DESTRUCT_TEST_SECOND is the tile of a second bomb, and DESTRUCT_TEST_LARGE
++// puts wide creatures on the edges.
++// DESTRUCT_TEST_FRAMES: how long it runs; DESTRUCT_TEST_EVERY: pictures.
++static void destructTestNuke()
++{
++    auto away = [](int tile, const char* offset) {
++        int dx = 0;
++        int dy = 0;
++        int x;
++        int y;
++        sscanf(offset, "%d,%d", &dx, &dy);
++        tileSetCenter(tile, TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS);
++        tileToScreenXY(tile, &x, &y, gElevation);
++        return tileFromScreenXY(x + 16 + dx, y + 8 + dy, gElevation);
++    };
++    if (getenv("DESTRUCT_TEST_MAP") != nullptr) {
++        std::string name = getenv("DESTRUCT_TEST_MAP");
++        mapLoadById(wmMapMatchNameToIdx(name.data()));
++    }
++    const char* where = getenv("DESTRUCT_TEST_NUKE");
++    const char* out = getenv("DESTRUCT_TEST_OUT");
++    int tile = strchr(where, ',') != nullptr ? away(gDude->tile, where) : atoi(where);
++    if (getenv("DESTRUCT_TEST_WAYS") != nullptr && atoi(getenv("DESTRUCT_TEST_WAYS")) == 2) {
++        destructTestUseWays("before", tile, gElevation);
++    }
++    if (getenv("DESTRUCT_TEST_PLAYER") != nullptr) {
++        objectSetLocation(gDude, away(tile, getenv("DESTRUCT_TEST_PLAYER")), gElevation, nullptr);
++    }
++    int columns = 0;
++    int rows = 0;
++    if (getenv("DESTRUCT_TEST_SURVEY") != nullptr) {
++        sscanf(getenv("DESTRUCT_TEST_SURVEY"), "%d,%d", &columns, &rows);
++    }
++    auto survey = [&](const char* name) {
++        if (columns > 0 && out != nullptr) {
++            destructTestSurvey(tile, columns, rows, (std::string(out) + "/" + name).c_str());
++        }
++    };
++
++    int elevation = gElevation;
++    tileSetCenter(tile, TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS);
++    int x;
++    int y;
++    tileToScreenXY(tile, &x, &y, elevation);
++    int height = screenGetVisibleHeight();
++    tileSetCenter(tileFromScreenXY(x + 16, y + 8 - height * 28 / 100, elevation), TILE_SET_CENTER_REFRESH_WINDOW | TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS);
++    tileToScreenXY(tile, &x, &y, elevation);
++    fprintf(stderr, "destruct: nuke at %d, elevation %d, on screen %d,%d\n", tile, elevation, x + 16, y + 8);
++    destructTestNukeCount("before", tile, elevation);
++    survey("before");
++
++    int frames = getenv("DESTRUCT_TEST_FRAMES") != nullptr ? atoi(getenv("DESTRUCT_TEST_FRAMES")) : 1320;
++    int every = getenv("DESTRUCT_TEST_EVERY") != nullptr ? atoi(getenv("DESTRUCT_TEST_EVERY")) : 0;
++    _mouse_set_position(screenGetWidth() / 2, screenGetHeight() - 4);
++    mouseHideCursor();
++    if (getenv("DESTRUCT_TEST_DEATH") != nullptr) {
++        destructNukeAt(tile, elevation);
++        mainLoop();
++        fprintf(stderr, "destruct: the main loop ended, death scene %d, hp %d\n", _main_show_death_scene ? 1 : 0, critterGetHitPoints(gDude));
++        return;
++    }
++    if (getenv("DESTRUCT_TEST_FIGHT") != nullptr) {
++        destructTestFight(tile, elevation);
++        return;
++    }
++    // Saved in that frame, before the wave gets to the player.
++    int saveAt = getenv("DESTRUCT_TEST_SAVE_AT") != nullptr ? atoi(getenv("DESTRUCT_TEST_SAVE_AT")) : -1;
++    if (getenv("DESTRUCT_TEST_CALM") != nullptr) {
++        // Nobody to fight, as after the bomb.
++        for (Object* object = objectFindFirstAtElevation(elevation); object != nullptr; object = objectFindNextAtElevation()) {
++            if (object != gDude && PID_TYPE(object->pid) == OBJ_TYPE_CRITTER && !critterIsDead(object)) {
++                critterKill(object, -1, false);
++            }
++        }
++    }
++    if (getenv("DESTRUCT_TEST_LARGE") != nullptr) {
++        destructTestPlaceLarge(tile);
++    }
++    const int wait = 60;
++    std::vector<double> times;
++    for (int frame = -30; frame < wait + frames; frame++) {
++        Uint64 start = SDL_GetPerformanceCounter();
++        if (frame == wait && getenv("DESTRUCT_TEST_CALM") == nullptr) {
++            destructNukeAt(tile, elevation);
++            fprintf(stderr, "destruct: start took %.1f ms\n", (SDL_GetPerformanceCounter() - start) * 1000.0 / SDL_GetPerformanceFrequency());
++        }
++        if (getenv("DESTRUCT_TEST_EARLY") != nullptr && frame >= -20 && frame <= wait + 64) {
++            if (frame % 12 == 0) {
++                destructTestEarly(tile);
++            }
++            if (frame == wait + 64) {
++                destructTestDeadStanding("before the wave", tile);
++            }
++        }
++        if (getenv("DESTRUCT_TEST_SECOND") != nullptr && frame == wait + 40) {
++            destructNukeAt(atoi(getenv("DESTRUCT_TEST_SECOND")), elevation);
++        }
++        inputGetInput();
++        destructGameUpdate();
++        if (saveAt >= 0 && frame == wait + saveAt) {
++            destructTestNukeCount("saving", tile, elevation);
++            int had = pcGetStat(PC_STAT_EXPERIENCE);
++            int saved = lsgTestSave(9);
++            fprintf(stderr, "destruct: saved %d in frame %d, experience %d before and %d after\n", saved, saveAt, had, pcGetStat(PC_STAT_EXPERIENCE));
++            destructTestNukeCount("just saved", tile, elevation);
++        }
++        renderPresent();
++        double ms = (SDL_GetPerformanceCounter() - start) * 1000.0 / SDL_GetPerformanceFrequency();
++        if (frame >= wait) {
++            times.push_back(ms);
++            if (every > 0 && (frame - wait) % every == 0 && out != nullptr) {
++                char path[512];
++                snprintf(path, sizeof(path), "%s/n_f%04d.bmp", out, frame - wait);
++                destructTestSnapshot(path);
++            }
++        }
++        if (critterIsDead(gDude)) {
++            fprintf(stderr, "destruct: the player died in frame %d, the game ends: %d\n", frame - wait, _game_user_wants_to_quit);
++            if (saveAt >= 0) {
++                // 0: refused.
++                fprintf(stderr, "destruct: quicksave as the player dies: %d, dying %d\n", destructPlayerDying() ? lsgSaveGame(LOAD_SAVE_MODE_QUICK) : -9, destructPlayerDying() ? 1 : 0);
++                fprintf(stderr, "destruct: load %d\n", lsgTestLoad(9));
++                destructGameUpdate();
++                fprintf(stderr, "destruct: interface off %d, experience %d\n", gameUiIsDisabled() ? 1 : 0, pcGetStat(PC_STAT_EXPERIENCE));
++                destructTestNukeCount("loaded", tile, elevation);
++                return;
++            }
++            break;
++        }
++        SDL_Delay(ms < 16.0 ? (Uint32)(16.0 - ms) : 0);
++    }
++    for (size_t second = 0; second * 60 < times.size(); second++) {
++        double total = 0.0;
++        double worst = 0.0;
++        size_t worstFrame = 0;
++        size_t count = 0;
++        int late = 0;
++        for (size_t frame = second * 60; frame < times.size() && frame < second * 60 + 60; frame++, count++) {
++            total += times[frame];
++            late += times[frame] > 16.7;
++            if (times[frame] > worst) {
++                worst = times[frame];
++                worstFrame = frame;
++            }
++        }
++        fprintf(stderr, "destruct: second %d: average %.1f ms, worst %.1f ms (frame %d), over 16.7 ms %d of %d\n", (int)second, total / count, worst, (int)worstFrame, late, (int)count);
++    }
++    destructTestNukeCount("after", tile, elevation);
++    survey("after");
++    destructTestDeadStanding("after", tile);
++    destructTestTellLarge(tile);
++
++    // The player steps on the nearest exit grid that leads to another map.
++    if (getenv("DESTRUCT_TEST_EXIT") != nullptr) {
++        Object* nearest = nullptr;
++        for (Object* object = objectFindFirstAtElevation(elevation); object != nullptr; object = objectFindNextAtElevation()) {
++            if (isExitGridPid(object->pid) && object->data.misc.map > 0 && (nearest == nullptr || tileDistanceBetween(tile, object->tile) < tileDistanceBetween(tile, nearest->tile))) {
++                nearest = object;
++            }
++        }
++        if (nearest != nullptr) {
++            int exit = nearest->tile;
++            int before = mapGetCurrentMap();
++            objectSetLocation(gDude, exit, elevation, nullptr);
++            mapHandleTransition();
++            fprintf(stderr, "destruct: exit grid at %d, %d hexes away: from map %d to map %d, tile %d\n", exit, tileDistanceBetween(tile, exit), before, mapGetCurrentMap(), gDude->tile);
++        }
++        return;
++    }
++
++    if (getenv("DESTRUCT_TEST_ROPE_KNOWN") != nullptr) {
++        gameSetGlobalVar(GVAR_NCR_ROPE_KNOWN, 1);
++        scriptsExecMapUpdateProc();
++        destructTestNukeCount("rope known", tile, elevation);
++    }
++    destructTestUseWays("after", tile, elevation);
++    if (getenv("DESTRUCT_TEST_SAVE") != nullptr) {
++        int slot = atoi(getenv("DESTRUCT_TEST_SAVE"));
++        fprintf(stderr, "destruct: save %d\n", lsgTestSave(slot));
++        fprintf(stderr, "destruct: load %d\n", lsgTestLoad(slot));
++        destructGameUpdate();
++        destructTestNukeCount("loaded", tile, elevation);
++        survey("loaded");
++        destructTestUseWays("loaded", tile, elevation);
++    }
++    if (getenv("DESTRUCT_TEST_VISIT") != nullptr) {
++        char visitName[64];
++        snprintf(visitName, sizeof(visitName), "%s", getenv("DESTRUCT_TEST_VISIT"));
++        int back = mapGetCurrentMap();
++        int there = mapLoadById(wmMapMatchNameToIdx(visitName));
++        int again = mapLoadById(back);
++        for (int frame = 0; frame < 30; frame++) {
++            inputGetInput();
++            destructGameUpdate();
++            renderPresent();
++            SDL_Delay(16);
++        }
++        fprintf(stderr, "destruct: visit %s: %d, back: %d\n", visitName, there, again);
++        destructTestNukeCount("visited", tile, elevation);
++        survey("visited");
++        destructTestUseWays("visited", tile, elevation);
++    }
 +}
 +
 +// Wears armor `DESTRUCT_WEAR` with its art, as the inventory does: some
@@ -100,7 +700,7 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..1baab6c70f614e89bfe4a8a8831eb5fc
      if (!autorunMutexCreate()) {
          return 1;
      }
-@@ -81,6 +135,446 @@ int falloutMain(int argc, char** argv)
+@@ -81,6 +733,454 @@ int falloutMain(int argc, char** argv)
          return 1;
      }
  
@@ -239,6 +839,14 @@ index ee67a0a437476a82e4a9b4483aef5607a8437e3d..1baab6c70f614e89bfe4a8a8831eb5fc
 +                        tile - gDude->tile, tile, tileDistanceBetween(tile, gDude->tile), FID_TYPE(object->fid), object->fid, object->pid, object->sid, object->flags);
 +                }
 +            }
++        }
++        if (getenv("DESTRUCT_TEST_LIST") != nullptr) {
++            destructTestListWays();
++            return 0;
++        }
++        if (getenv("DESTRUCT_TEST_NUKE") != nullptr) {
++            destructTestNuke();
++            return 0;
 +        }
 +        // "x,y": the meteor at the cursor put on this point of the screen; the
 +        // beam with DESTRUCT_TEST_AIM_BEAM.

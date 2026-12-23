@@ -72,8 +72,9 @@ To move to a newer fallout2-ce: run `tools/update-patches.sh`, move `build/engin
 
 - Debris takes its material from the proto of what breaks: stone, cement and dirt, wood, metal and plastic, glass, or leather (tents).
 - When a wall breaks, the roof around the blast gets a hole where there is a floor under it. Wall tops over a hole and scraps of roof cut off from the rest fall. Only stone walls keep a broken foot.
-- The beam sets off a blast every 0.22 s. Its blasts hurt everyone within 3 hexes and count as the player's attack. The game plays one explosion at a time; blasts during another one only break things.
-- The meteor breaks walls out to 4 hexes and caves in the roof.
+- The beam sets off a blast every 0.22 s. Its blasts do 40 to 80 damage to everyone within 3 hexes and count as the player's attack. The game plays one explosion at a time: a blast during another one breaks things at once and hurts those near it once that explosion is over.
+- The meteor does 100 to 200 damage to everyone within 6 hexes, up to 24 of them, breaks walls out to 6 hexes and caves in the roof. Every other explosion but an EMP breaks walls out to at least 3 hexes. The game's animation limits are raised so that a meteor's 24 targets each play their own reaction.
+- Furniture that holds things (desks, lockers, bookcases, crates) breaks when it cannot be picked up, has no script or only the game's generic container script (`containr.int`), is not the car's trunk, and holds only weapons, ammo, armor, drugs and money. Broken, it goes to pieces whole: what it held drops to the ground, and the container is hidden rather than removed. Scenery with a script never breaks, except doors, which are hidden.
 - Over a roof, the beam, the meteor and X hit the ground under it. `tileRoofCovers` in `src/tile.cc` checks every roof tile around the cursor, because the game's `_square_roof_intersect` misses where roof tiles overlap.
 - `DESTRUCT.DAT` next to each save holds the decals and the damage masks of walls, scenery and roofs. It keeps a checksum of its `SAVE.DAT`, so a save over the slot by a program without the mod makes it ignored.
 

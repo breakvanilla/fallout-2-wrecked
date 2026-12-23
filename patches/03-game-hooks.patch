@@ -1,5 +1,5 @@
 diff --git a/src/actions.cc b/src/actions.cc
-index 99ded11f7a085f955524ff19b1e568955b1352b3..048f38de7cfac8ac6dd9d98425a79ee1b3742279 100644
+index 99ded11f7a085f955524ff19b1e568955b1352b3..c810113a570797fa96ec53a64069009199769b61 100644
 --- a/src/actions.cc
 +++ b/src/actions.cc
 @@ -11,6 +11,7 @@
@@ -29,27 +29,7 @@ index 99ded11f7a085f955524ff19b1e568955b1352b3..048f38de7cfac8ac6dd9d98425a79ee1
  
                          // SFALL
                          if (explosionEmitsLight()) {
-@@ -1640,7 +1651,8 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
-         if (reg_anim_clear(critter) == -2) {
-             debugPrint("Cannot clear target's animation for action_explode!\n");
-         }
--        attack->defenderDamage = _compute_explosion_damage(minDamage, maxDamage, critter, &(attack->defenderKnockback));
-+        int percent = destructBlastPercent(tile, critter->tile);
-+        attack->defenderDamage = _compute_explosion_damage(minDamage * percent / 100, maxDamage * percent / 100, critter, &(attack->defenderKnockback));
-     }
- 
-     _compute_explosion_on_extras(attack, 0, 0, 1);
-@@ -1651,7 +1663,8 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
-             debugPrint("Cannot clear extra's animation for action_explode!\n");
-         }
- 
--        attack->extrasDamage[index] = _compute_explosion_damage(minDamage, maxDamage, critter, &(attack->extrasKnockback[index]));
-+        int percent = destructBlastPercent(tile, critter->tile);
-+        attack->extrasDamage[index] = _compute_explosion_damage(minDamage * percent / 100, maxDamage * percent / 100, critter, &(attack->extrasKnockback[index]));
-     }
- 
-     attackComputeDeathFlags(attack);
-@@ -1661,16 +1674,19 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
+@@ -1661,16 +1672,19 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
  
          reg_anim_begin(ANIMATION_REQUEST_RESERVED);
          _register_priority(1);
@@ -71,7 +51,7 @@ index 99ded11f7a085f955524ff19b1e568955b1352b3..048f38de7cfac8ac6dd9d98425a79ee1
          animationRegisterCallbackForced(explosion, nullptr, (AnimationCallback*)_combat_explode_scenery, -1);
          animationRegisterHideObjectForced(explosion);
  
-@@ -1713,6 +1729,8 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
+@@ -1713,6 +1727,8 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
  
          _combat_explode_scenery(explosion, nullptr);
  
@@ -80,8 +60,17 @@ index 99ded11f7a085f955524ff19b1e568955b1352b3..048f38de7cfac8ac6dd9d98425a79ee1
          objectDestroy(explosion, nullptr);
  
          for (int rotation = 0; rotation < ROTATION_COUNT; rotation++) {
+@@ -1733,7 +1749,7 @@ int _report_explosion(Attack* attack, Object* sourceObj)
+         mainTargetWasDead = false;
+     }
+ 
+-    bool extrasWasDead[6];
++    bool extrasWasDead[EXPLOSION_TARGET_COUNT];
+     for (int index = 0; index < attack->extrasLength; index++) {
+         extrasWasDead[index] = (attack->extras[index]->data.critter.combat.results & DAM_DEAD) != 0;
+     }
 diff --git a/src/animation.cc b/src/animation.cc
-index 0884eb28815718b6e29877db50cf0f424acc6c31..a8f5100b3a70ff204fc1b39f261da1f8ab58f276 100644
+index 0884eb28815718b6e29877db50cf0f424acc6c31..7449b905848cee6d39bd8b9cb953b404114080d2 100644
 --- a/src/animation.cc
 +++ b/src/animation.cc
 @@ -9,6 +9,7 @@
@@ -92,7 +81,22 @@ index 0884eb28815718b6e29877db50cf0f424acc6c31..a8f5100b3a70ff204fc1b39f261da1f8
  #include "display_monitor.h"
  #include "game.h"
  #include "game_mouse.h"
-@@ -262,6 +263,7 @@ static int _anim_free_slot(int a1);
+@@ -37,9 +38,11 @@
+ 
+ namespace fallout {
+ 
+-#define ANIMATION_SEQUENCE_LIST_CAPACITY 32
+-#define ANIMATION_DESCRIPTION_LIST_CAPACITY 55
+-#define ANIMATION_SAD_LIST_CAPACITY 24
++// Wrecked Fallout 2: room for a meteor's explosion with all its targets,
++// each with a reaction of its own.
++#define ANIMATION_SEQUENCE_LIST_CAPACITY 128
++#define ANIMATION_DESCRIPTION_LIST_CAPACITY 80
++#define ANIMATION_SAD_LIST_CAPACITY 64
+ 
+ #define ANIMATION_SEQUENCE_FORCED 0x01
+ 
+@@ -262,6 +265,7 @@ static int _anim_free_slot(int a1);
  static int _anim_preload(Object* object, int fid, CacheEntry** cacheEntryPtr);
  static void _anim_cleanup();
  static int _check_registry(Object* obj);
@@ -100,7 +104,16 @@ index 0884eb28815718b6e29877db50cf0f424acc6c31..a8f5100b3a70ff204fc1b39f261da1f8
  static int animationRunSequence(int a1);
  static int _anim_set_continue(int a1, int a2);
  static int _anim_set_end(int a1);
-@@ -535,6 +537,10 @@ static void _anim_cleanup()
+@@ -308,7 +312,7 @@ static AnimationSad gAnimationSads[ANIMATION_SAD_LIST_CAPACITY];
+ static PathNode gClosedPathNodeList[2000];
+ 
+ // 0x54CC14
+-static AnimationSequence gAnimationSequences[32];
++static AnimationSequence gAnimationSequences[ANIMATION_SEQUENCE_LIST_CAPACITY];
+ 
+ // 0x561814
+ static unsigned char gPathfinderProcessedTiles[5000];
+@@ -535,6 +539,10 @@ static void _anim_cleanup()
          if (animationDescription->kind == ANIM_KIND_CALLBACK && animationDescription->callback == (AnimationCallback*)_gsnd_anim_sound) {
              soundEffectDelete((Sound*)animationDescription->param1);
          }
@@ -111,7 +124,7 @@ index 0884eb28815718b6e29877db50cf0f424acc6c31..a8f5100b3a70ff204fc1b39f261da1f8
      }
  
      gAnimationSequenceCurrentIndex = -1;
-@@ -1260,6 +1266,46 @@ int animationRegisterToggleOutline(Object* object, bool outline, int delay)
+@@ -1260,6 +1268,46 @@ int animationRegisterToggleOutline(Object* object, bool outline, int delay)
      return 0;
  }
  
@@ -158,7 +171,7 @@ index 0884eb28815718b6e29877db50cf0f424acc6c31..a8f5100b3a70ff204fc1b39f261da1f8
  // 0x41541C
  int animationRegisterPlaySoundEffect(Object* owner, const char* soundEffectName, int delay)
  {
-@@ -1644,6 +1690,10 @@ static int _anim_set_end(int animationSequenceIndex)
+@@ -1644,6 +1692,10 @@ static int _anim_set_end(int animationSequenceIndex)
                  if (animationDescription->kind == ANIM_KIND_CALLBACK && animationDescription->callback == (AnimationCallback*)_gsnd_anim_sound) {
                      soundEffectDelete((Sound*)animationDescription->param1);
                  }
@@ -239,10 +252,19 @@ index 3893e21ea5aecbf281d52701330b8bdec2474744..607931361cbb56543d54e65191d70aa6
      } while (r >= l);
  
 diff --git a/src/combat.cc b/src/combat.cc
-index 825a57343fe68b3870df43e098a3d8a2f722b843..56df301e78168bcea4b33557a869d23930be658d 100644
+index 825a57343fe68b3870df43e098a3d8a2f722b843..fcf02f92c7f5cddb9628b5ded3fcd40538a1110f 100644
 --- a/src/combat.cc
 +++ b/src/combat.cc
-@@ -2098,9 +2098,9 @@ int combatLoad(File* stream)
+@@ -4,6 +4,8 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
++#include <algorithm>
++
+ #include "actions.h"
+ #include "animation.h"
+ #include "art.h"
+@@ -2098,9 +2100,9 @@ int combatLoad(File* stream)
          Object* obj = objectFindFirst();
          while (obj != nullptr) {
              if (PID_TYPE(obj->pid) == OBJ_TYPE_CRITTER) {
@@ -255,7 +277,18 @@ index 825a57343fe68b3870df43e098a3d8a2f722b843..56df301e78168bcea4b33557a869d239
              }
              obj = objectFindNext();
          }
-@@ -4941,12 +4941,19 @@ void _combat_display(Attack* attack)
+@@ -4016,8 +4018,8 @@ void _compute_explosion_on_extras(Attack* attack, bool isFromAttacker, bool isGr
+     int tile = -1;
+     int ringFirstTile = explosionTile;
+ 
+-    // SFALL
+-    int maxTargets = explosionGetMaxTargets();
++    // SFALL; no more than the attack's arrays hold
++    int maxTargets = std::min(explosionGetMaxTargets(), EXPLOSION_TARGET_COUNT);
+     // Check adjacent tiles for possible targets, going ring-by-ring
+     while (attack->extrasLength < maxTargets) {
+         if (radius != 0 && (tile == -1 || (tile = tileGetTileInDirection(tile, rotation, 1)) != ringFirstTile)) {
+@@ -4941,12 +4943,19 @@ void _combat_display(Attack* attack)
          }
      } else if (mainCritter != nullptr) {
          mainCritterName = objectGetName(mainCritter);
@@ -276,6 +309,19 @@ index 825a57343fe68b3870df43e098a3d8a2f722b843..56df301e78168bcea4b33557a869d239
  
      char text[280];
      if (attack->defender != nullptr
+diff --git a/src/combat_defs.h b/src/combat_defs.h
+index c37e23c23c94ef00a083494f8b8821474ae18c06..857b05795af64b282c727ed9893b932384fcc69f 100644
+--- a/src/combat_defs.h
++++ b/src/combat_defs.h
+@@ -3,7 +3,7 @@
+ 
+ #include "obj_types.h"
+ 
+-#define EXPLOSION_TARGET_COUNT (6)
++#define EXPLOSION_TARGET_COUNT (24)
+ 
+ #define CRTICIAL_EFFECT_COUNT (6)
+ 
 diff --git a/src/game.cc b/src/game.cc
 index 978a3859cdf3cb7cbf4c4feffbd203a430afe26b..764ded03a84940c722fabbf6a3099a9b2fd6bfa2 100644
 --- a/src/game.cc
@@ -591,6 +637,48 @@ index 20b7aeffe1f58b947f2885f1ecd751cb41737c9f..a4ae94af99ccd573304007e3fad0bad8
      unsigned char* src2 = src;
      int v50 = objectRect.left - object->sx;
      int v49 = objectRect.top - object->sy;
+diff --git a/src/scripts.cc b/src/scripts.cc
+index 573b3f580e08590cc41601269f40ccf7c5edfa3d..bddb90bf3374c824c5662e77878a65eba55e941f 100644
+--- a/src/scripts.cc
++++ b/src/scripts.cc
+@@ -1395,6 +1395,7 @@ static int scriptsLoadScriptsList()
+ 
+         ScriptsListEntry* entry = &(entries[gScriptsListEntriesLength - 1]);
+         entry->local_vars_num = 0;
++        entry->name[0] = '\0';
+ 
+         char* substr = strstr(string, ".int");
+         if (substr != nullptr) {
+@@ -1455,6 +1456,16 @@ static int scriptsGetFileName(int scriptIndex, char* name, size_t size)
+     return 0;
+ }
+ 
++int scriptsFindListIndex(const char* name)
++{
++    for (int index = 0; index < gScriptsListEntriesLength; index++) {
++        if (compat_stricmp(gScriptsListEntries[index].name, name) == 0) {
++            return index;
++        }
++    }
++    return -1;
++}
++
+ // scr_set_dude_script
+ // 0x4A4F90
+ int scriptsSetDudeScript()
+diff --git a/src/scripts.h b/src/scripts.h
+index f8437b0597eb8bc84dd4387e3581716320c4e254..5996413f965c96dbcca18fe6827df0cb88243304 100644
+--- a/src/scripts.h
++++ b/src/scripts.h
+@@ -186,6 +186,8 @@ void scriptsRequestEndgame();
+ int scriptsRequestLooting(Object* a1, Object* a2);
+ int scriptsRequestStealing(Object* a1, Object* a2);
+ void _script_make_path(char* path);
++// The index in scripts.lst of the script `name`, without ".int", or -1.
++int scriptsFindListIndex(const char* name);
+ int scriptExecProc(int sid, int proc);
+ bool scriptHasProc(int sid, int proc);
+ int _scr_find_str_run_info(int a1, int* a2, int sid);
 diff --git a/src/sound_effects_cache.h b/src/sound_effects_cache.h
 index 483cb86b4d9fc2bd9c0ab1fe467afa27646fda65..e67d7a9c19306b5065d4b35a5d3db8d39579454f 100644
 --- a/src/sound_effects_cache.h

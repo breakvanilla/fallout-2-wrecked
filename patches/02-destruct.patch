@@ -1,9 +1,9 @@
 diff --git a/src/destruct.cc b/src/destruct.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fcedeb3398b
+index 0000000000000000000000000000000000000000..6af7c8308acd1202518dd9d82574edbe33703054
 --- /dev/null
 +++ b/src/destruct.cc
-@@ -0,0 +1,4434 @@
+@@ -0,0 +1,4573 @@
 +#include "destruct.h"
 +
 +#include <math.h>
@@ -12,6 +12,7 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +#include <string.h>
 +
 +#include <algorithm>
++#include <deque>
 +#include <string>
 +#include <unordered_map>
 +#include <vector>
@@ -23,6 +24,7 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +#include "animation.h"
 +#include "art.h"
 +#include "color.h"
++#include "combat_defs.h"
 +#include "config.h"
 +#include "critter.h"
 +#include "db.h"
@@ -37,6 +39,7 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +#include "platform_compat.h"
 +#include "proto.h"
 +#include "proto_types.h"
++#include "scripts.h"
 +#include "tile.h"
 +#include "window_manager.h"
 +
@@ -307,9 +310,27 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +// Blasts of the beam waiting for the game loop, which sets them off as the
 +// game's own explosions: they hurt whoever stands there.
 +static std::vector<std::pair<int, int>> gBeamBlasts;
++// Beam blasts that went off while another explosion played, next to a
++// living creature, to hurt it once the game is free.
++static std::deque<std::pair<int, int>> gBeamLate;
++// While set, the explosion is a late beam blast and breaks nothing.
++static bool gBlastLate = false;
++// Damage of each beam blast to creatures, and how far it reaches.
++static constexpr int kBeamMinDamage = 40;
++static constexpr int kBeamMaxDamage = 80;
++static constexpr int kBeamRadius = 3;
++// Every explosion but the meteor breaks at least this far and this hard.
++static constexpr int kBlastBreakRadius = 3;
++static constexpr int kBlastBreakDamage = 120;
 +
 +// A meteor: it comes in from high up, burning, and hits the cursor's tile.
 +static constexpr float kMeteorFall = 1.7f;
++// Its damage to every creature in its reach, how far it reaches and breaks,
++// and how hard it breaks.
++static constexpr int kMeteorMinDamage = 100;
++static constexpr int kMeteorMaxDamage = 200;
++static constexpr int kMeteorRadius = 6;
++static constexpr int kMeteorBreakDamage = 200;
 +// Where it starts: ground pixels from where it lands, and its height.
 +static constexpr float kMeteorFromX = 340.0f;
 +static constexpr float kMeteorFromY = -90.0f;
@@ -707,7 +728,14 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +    if (protoGetProto(object->pid, &proto) == -1) {
 +        return DESTRUCT_STONE;
 +    }
-+    return destructMaterialFrom(PID_TYPE(object->pid) == OBJ_TYPE_WALL ? proto->wall.material : proto->scenery.field_2C);
++    switch (PID_TYPE(object->pid)) {
++    case OBJ_TYPE_WALL:
++        return destructMaterialFrom(proto->wall.material);
++    case OBJ_TYPE_ITEM:
++        return destructMaterialFrom(proto->item.material);
++    default:
++        return destructMaterialFrom(proto->scenery.field_2C);
++    }
 +}
 +
 +// Eight colors of the art from its middle tones, darkest first.
@@ -2354,6 +2382,65 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +    return false;
 +}
 +
++// Whether an object's script, if it has one, is the generic container's.
++static bool destructPlainScript(Object* object)
++{
++    if (object->sid == -1) {
++        return true;
++    }
++    // The game's generic locked and trapped container.
++    int generic = scriptsFindListIndex("containr");
++    Script* script;
++    return generic != -1 && scriptGetScript(object->sid, &script) != -1 && (script->index & 0xFFFFFF) == generic;
++}
++
++// Whether a container holds something a quest may need: anything with a
++// script, a key, or any odd item (holodisks, papers, parts); only weapons,
++// ammo, armor, drugs and money are plain loot.
++static bool destructHoldsStory(Object* container)
++{
++    Inventory* inventory = &(container->data.inventory);
++    for (int index = 0; index < inventory->length; index++) {
++        Object* item = inventory->items[index].item;
++        if (item->sid != -1) {
++            return true;
++        }
++        switch (itemGetType(item)) {
++        case ITEM_TYPE_ARMOR:
++        case ITEM_TYPE_DRUG:
++        case ITEM_TYPE_WEAPON:
++        case ITEM_TYPE_AMMO:
++            break;
++        case ITEM_TYPE_CONTAINER:
++            if (destructHoldsStory(item)) {
++                return true;
++            }
++            break;
++        case ITEM_TYPE_MISC:
++            if (item->pid != PROTO_ID_MONEY) {
++                return true;
++            }
++            break;
++        default:
++            return true;
++        }
++    }
++    return false;
++}
++
++// Furniture that holds things (desks, lockers, bookcases, crates): one that
++// cannot be picked up, is not the car's trunk, has no script but the generic
++// container's and holds no quest item.
++static bool destructBreakableContainer(Object* object)
++{
++    return PID_TYPE(object->pid) == OBJ_TYPE_ITEM
++        && itemGetType(object) == ITEM_TYPE_CONTAINER
++        && object->pid != PROTO_ID_CAR_TRUNK
++        && !_proto_action_can_pickup(object->pid)
++        && destructPlainScript(object)
++        && !destructHoldsStory(object);
++}
++
 +static void destructBreak(int tile, int elevation, int radius, int damage, float power, Rect* dirty, bool* anyDirty)
 +{
 +    if (destructMapBlocked() || (!gDestructConfig.walls && !gDestructConfig.scenery)) {
@@ -2445,12 +2532,21 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +            if (object->sid != -1 || proto->scenery.type != SCENERY_TYPE_GENERIC) {
 +                continue;
 +            }
++        } else if (type == OBJ_TYPE_ITEM) {
++            if (!gDestructConfig.scenery || !destructBreakableContainer(object)) {
++#ifdef WRECKED_TEST
++                if (itemGetType(object) == ITEM_TYPE_CONTAINER) {
++                    fprintf(stderr, "destruct: kept container %08x at %d: sid %d, plain script %d, holds story %d\n", object->pid, object->tile, object->sid, destructPlainScript(object) ? 1 : 0, destructHoldsStory(object) ? 1 : 0);
++                }
++#endif
++                continue;
++            }
 +        } else {
 +            continue;
 +        }
 +
 +        DestructFrame frame;
-+        if (!destructObjectFrame(object, &frame) || frame.width * frame.height > 170 * 170) {
++        if (!destructObjectFrame(object, &frame) || frame.width * frame.height > 320 * 320) {
 +#ifdef WRECKED_TEST
 +            fprintf(stderr, "destruct: kept %08x at %d: art %dx%d\n", object->fid, object->tile, frame.width, frame.height);
 +#endif
@@ -2478,7 +2574,7 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +        }
 +
 +#ifdef WRECKED_TEST
-+        fprintf(stderr, "destruct: %s %s %08x at %d (distance %d, %d against %d, material %d)\n", broken ? "broke" : (bitten ? "bit" : "sooted"), wall ? "wall" : "scenery", object->fid, object->tile, distance, received, strength, (int)destructObjectMaterial(object));
++        fprintf(stderr, "destruct: %s %s %08x at %d (distance %d, %d against %d, material %d)\n", broken ? "broke" : (bitten ? "bit" : "sooted"), wall ? "wall" : (type == OBJ_TYPE_ITEM ? "container" : "scenery"), object->fid, object->tile, distance, received, strength, (int)destructObjectMaterial(object));
 +#endif
 +
 +        unsigned char colors[8];
@@ -2488,8 +2584,9 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +        Rect objectRect = { frame.left, frame.top, frame.left + frame.width - 1, frame.top + frame.height - 1 };
 +        bool destroy = false;
 +
-+        // Big scenery (boarded doors, shelves, machines) breaks like walls do.
-+        bool large = !wall && (frame.width * frame.height > 1600 || frame.height > 56);
++        // Big scenery (boarded doors, shelves, machines) breaks like walls do;
++        // furniture that holds things goes to pieces whole.
++        bool large = !wall && type != OBJ_TYPE_ITEM && (frame.width * frame.height > 1600 || frame.height > 56);
 +        if (broken && !wall && !large) {
 +            // Small scenery goes to pieces whole.
 +            destructShatter(frame, tile, elevation, 0.0f, 0.0f, push, false, material);
@@ -2540,7 +2637,17 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +            // As scripts destroy objects: whatever animates it stops first.
 +            reg_anim_clear(object);
 +            Rect destroyRect;
-+            objectDestroy(object, &destroyRect);
++            if (type == OBJ_TYPE_ITEM) {
++                // A container drops what it held and is only hidden, as a
++                // script may still hold it.
++#ifdef WRECKED_TEST
++                fprintf(stderr, "destruct: container %08x at %d drops %d kinds of item\n", object->pid, object->tile, object->data.inventory.length);
++#endif
++                itemDropAll(object, object->tile);
++                objectHide(object, &destroyRect);
++            } else {
++                objectDestroy(object, &destroyRect);
++            }
 +            rectUnion(&objectRect, &destroyRect, &objectRect);
 +        }
 +
@@ -2612,8 +2719,11 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +    destructPrepareColors();
 +
 +    if (gBlastMeteor) {
-+        radius = 4;
-+        damage = 130;
++        radius = kMeteorRadius;
++        damage = kMeteorBreakDamage;
++    } else {
++        radius = std::max(radius, kBlastBreakRadius);
++        damage = std::max(damage, kBlastBreakDamage);
 +    }
 +    radius = std::clamp(radius, 1, 6);
 +    damage = std::max(damage, 1);
@@ -2793,7 +2903,8 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +
 +void* destructPrepare(int tile, int elevation, int radius, int damage, DestructBlast blast)
 +{
-+    if (!gDestructInitialized || !gDestructConfig.enabled) {
++    // A late beam blast broke what it reaches when it went off.
++    if (!gDestructInitialized || !gDestructConfig.enabled || gBlastLate) {
 +        return nullptr;
 +    }
 +
@@ -2806,17 +2917,6 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +    pending->blast = blast;
 +    pending->meteor = gBlastMeteor;
 +    return pending;
-+}
-+
-+int destructBlastPercent(int tile, int targetTile)
-+{
-+    if (!gBlastMeteor) {
-+        return 100;
-+    }
-+    // A meteor kills whoever it lands on and hurts less further out.
-+    static const int kPercent[] = { 300, 220, 150, 100, 60 };
-+    int distance = tileDistanceBetween(tile, targetTile);
-+    return distance < 5 ? kPercent[distance] : 0;
 +}
 +
 +int destructExplodeCallback(void* data, void* unused)
@@ -2959,6 +3059,28 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +    destructBeamSound("wac1xxx1");
 +}
 +
++// Whether a living creature other than the player is within `reach` hexes
++// of `tile`.
++static bool destructCreatureNear(int tile, int elevation, int reach)
++{
++    for (Object* object = objectFindFirstAtElevation(elevation); object != nullptr; object = objectFindNextAtElevation()) {
++        if (object != gDude && FID_TYPE(object->fid) == OBJ_TYPE_CRITTER && (object->flags & OBJECT_HIDDEN) == 0 && !critterIsDead(object) && tileDistanceBetween(tile, object->tile) <= reach) {
++            return true;
++        }
++    }
++    return false;
++}
++
++// The game's explosion at `tile`, hurting everyone within `radius` hexes;
++// what actionExplode returns.
++static int destructGameExplode(int tile, int elevation, int radius, int minDamage, int maxDamage)
++{
++    explosionSetRadius(radius);
++    int result = actionExplode(tile, elevation, minDamage, maxDamage, gDude, true);
++    explosionSetRadius(-1);
++    return result;
++}
++
 +void destructGameUpdate()
 +{
 +    // The game's explosion enables the interface when it ends, so none while
@@ -2970,15 +3092,30 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +        gMeteorImpactTile = -1;
 +        if (gMeteorImpactElevation == gElevation) {
 +            // As the game's explosion, so that it throws people back; it
-+            // hurts within the four hexes it breaks.
++            // hurts everyone within the hexes it breaks.
 +            gBlastMeteor = true;
-+            explosionSetRadius(4);
-+            if (actionExplode(tile, gMeteorImpactElevation, 40, 80, gDude, true) == -2) {
++            int maxTargets = explosionGetMaxTargets();
++            explosionSetMaxTargets(EXPLOSION_TARGET_COUNT);
++            if (destructGameExplode(tile, gMeteorImpactElevation, kMeteorRadius, kMeteorMinDamage, kMeteorMaxDamage) == -2) {
 +                gMeteorImpactTile = tile;
 +            }
-+            explosionSetRadius(-1);
++            explosionSetMaxTargets(maxTargets);
 +            gBlastMeteor = false;
 +        }
++    }
++
++    // Late beam blasts, one at a time, where someone still stands near.
++    while (!gBeamLate.empty() && !gameUiIsDisabled()) {
++        std::pair<int, int> late = gBeamLate.front();
++        if (late.second == gElevation && destructCreatureNear(late.first, late.second, kBeamRadius)) {
++            gBlastLate = true;
++            int result = destructGameExplode(late.first, late.second, kBeamRadius, kBeamMinDamage, kBeamMaxDamage);
++            gBlastLate = false;
++            if (result == -2) {
++                break;
++            }
++        }
++        gBeamLate.pop_front();
 +    }
 +
 +    if (gBeamBlasts.empty()) {
@@ -2993,9 +3130,10 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +            int before = critterGetHitPoints(gDude);
 +#endif
 +            // The game plays one explosion at a time: the others while it
-+            // goes only break things.
-+            if (!uiFree || actionExplode(blast.first, blast.second, 20, 40, gDude, true) != 0) {
-+                destructExplode(blast.first, blast.second, 2, 50, DESTRUCT_BLAST_FIRE);
++            // goes break things at once and hurt those near once it is free.
++            if (!uiFree || destructGameExplode(blast.first, blast.second, kBeamRadius, kBeamMinDamage, kBeamMaxDamage) != 0) {
++                destructExplode(blast.first, blast.second, kBlastBreakRadius, kBlastBreakDamage, DESTRUCT_BLAST_FIRE);
++                gBeamLate.push_back(blast);
 +            }
 +#ifdef WRECKED_TEST
 +            fprintf(stderr, "destruct: beam blast at %d (player at %d, distance %d): player hp %d -> %d\n", blast.first, gDude->tile, tileDistanceBetween(blast.first, gDude->tile), before, critterGetHitPoints(gDude));
@@ -3961,6 +4099,7 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +    gBeam.active = false;
 +    gBeam.hasDrawn = false;
 +    gBeamBlasts.clear();
++    gBeamLate.clear();
 +    gMeteor.active = false;
 +    gMeteor.hasDrawn = false;
 +    gMeteorImpactTile = -1;
@@ -4440,10 +4579,10 @@ index 0000000000000000000000000000000000000000..8b41cc4bc1a047e4bb0ae89d7cc94fce
 +} // namespace fallout
 diff --git a/src/destruct.h b/src/destruct.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..0cd195e58c3eac263c098d995fb42b78cf86b2db
+index 0000000000000000000000000000000000000000..125062da2cc7c670b2cf6b13d6c5eddb56ce4901
 --- /dev/null
 +++ b/src/destruct.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,73 @@
 +#ifndef FALLOUT_DESTRUCT_H_
 +#define FALLOUT_DESTRUCT_H_
 +
@@ -4478,9 +4617,6 @@ index 0000000000000000000000000000000000000000..0cd195e58c3eac263c098d995fb42b78
 +// The same as an animation callback: `data` from `destructPrepare`.
 +void* destructPrepare(int tile, int elevation, int radius, int damage, DestructBlast blast);
 +int destructExplodeCallback(void* data, void* unused);
-+// Percent of a game explosion's damage at `targetTile`, from the centre at
-+// `tile`: more than 100 near a meteor.
-+int destructBlastPercent(int tile, int targetTile);
 +// From the test key: a beam from orbit at the mouse cursor, or a plain
 +// explosion there when the beam is off in the settings.
 +void destructExplodeAtCursor();

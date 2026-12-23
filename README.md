@@ -2,7 +2,7 @@
 
 ![The beam breaks a brick building](docs/02-beam-breaks-brick-building-corner.gif)
 
-Wrecked Fallout 2 is a Fallout 2 mod where explosions break things. It is a modified version of [Fallout 2 Community Edition](https://github.com/alexbatalov/fallout2-ce) (fallout2-ce) for Windows and macOS. You need your own copy of the game; this repository has no game files.
+Wrecked Fallout 2 is a Fallout 2 mod where explosions break things. It is a modified version of [Fallout 2 Community Edition](https://github.com/alexbatalov/fallout2-ce) (fallout2-ce) for Windows; the last version for macOS is 1.0.3. You need your own copy of the game; this repository has no game files.
 
 - Grenades, rockets and dynamite blow holes in walls, knock down scenery and break through roofs.
 - Debris flies in each wall's own material: stone crumbles, wood splinters, metal tears with sparks, glass shatters and tents tear into rags.
@@ -28,7 +28,7 @@ Website: [breakvanilla.com/mods/wrecked-fallout-2](https://breakvanilla.com/mods
 
 ## Install
 
-Download the zip for your system from Releases and follow the `README.txt` in it ([`wrecked/package/README.txt`](wrecked/package/README.txt)).
+Download the zip from the [latest release](https://github.com/breakvanilla/fallout-2-wrecked/releases/latest) and follow the `README.txt` in it ([`wrecked/package/README.txt`](wrecked/package/README.txt)). On a Mac, take the Mac zip from [1.0.3](https://github.com/breakvanilla/fallout-2-wrecked/releases/tag/v1.0.3), the last version for macOS.
 
 ## What is in this repository
 
@@ -99,7 +99,7 @@ Test runs use a copy of `build/game/` with its own saves and settings, in `~/Lib
 Three explosions in Modoc, a save and a load, then a frag grenade at the nearest critter:
 
 ```sh
-MAP=modmain.map wrecked/test_run.sh m1 DESTRUCT_TEST=23938,22133,21936 DESTRUCT_TEST_DAMAGE=80 DESTRUCT_TEST_SAVE=10
+MAP=modmain.map wrecked/test_run.sh m1 DESTRUCT_TEST=23938,22133,21936 DESTRUCT_TEST_DAMAGE=80 DESTRUCT_TEST_SAVE=9
 MAP=modmain.map wrecked/test_run.sh g1 DESTRUCT_TEST= DESTRUCT_TEST_THROW=25
 ```
 
@@ -109,7 +109,7 @@ Dynamite with its timer set, by the wall of the Modoc General Store. `DESTRUCT_T
 MAP=modmain.map wrecked/test_run.sh dyn1 DESTRUCT_TEST=22140 DESTRUCT_TEST_ARM=51
 ```
 
-`WRECKED_TEST_SLOT` starts the test from a save of the test copy. It and `DESTRUCT_TEST_SAVE` count from 0, so 10 is the game's slot 11. `DESTRUCT_MAKE_SAVES="2=modmain.map=Modoc;3=klatrap.map=Klamath"` makes saves: it gives the player explosives, goes to each map and saves to that slot, counted from 1 as in the game. A rocket at the nearest critter, in leather armor (the tribal outfit has no art for holding a rocket launcher):
+`WRECKED_TEST_SLOT` starts the test from a save of the test copy. It and `DESTRUCT_TEST_SAVE` count from 0, so 9 is the game's slot 10. `DESTRUCT_MAKE_SAVES="2=modmain.map=Modoc;3=klatrap.map=Klamath"` makes saves: it gives the player explosives, goes to each map and saves to that slot, counted from 1 as in the game. A rocket at the nearest critter, in leather armor (the tribal outfit has no art for holding a rocket launcher):
 
 ```sh
 WRECKED_TEST_SLOT=2 wrecked/test_run.sh r1 DESTRUCT_TEST= DESTRUCT_TEST_THROW=13 DESTRUCT_TEST_AMMO=14 DESTRUCT_WEAR=1 DESTRUCT_TEST_FRAMES=400

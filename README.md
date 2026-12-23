@@ -1,6 +1,6 @@
 # Wrecked Fallout 2
 
-![The beam breaks a brick building](docs/02-beam-breaks-brick-building-corner.gif)
+![A nuclear bomb levels New Reno](docs/10-nuclear-bomb-levels-new-reno.gif)
 
 Wrecked Fallout 2 is a Fallout 2 mod where explosions break things. It is a modified version of [Fallout 2 Community Edition](https://github.com/alexbatalov/fallout2-ce) (fallout2-ce) for Windows; the last version for macOS is 1.0.3. You need your own copy of the game; this repository has no game files.
 
@@ -17,6 +17,7 @@ The beam and the meteor are the game's own explosions: they throw people back an
 ## In action
 
 <table>
+<tr><td><img src="docs/11-nuclear-bomb-levels-redding.gif" width="100%" alt="A nuclear bomb levels Redding"><br>A nuclear bomb levels Redding</td><td><img src="docs/02-beam-breaks-brick-building-corner.gif" width="100%" alt="The beam breaks a brick building"><br>The beam breaks a brick building</td></tr>
 <tr><td><img src="docs/01-meteors-smash-wooden-shacks.gif" width="100%" alt="Meteors smash wooden shacks"><br>Meteors smash wooden shacks</td><td><img src="docs/05-beam-and-meteor-break-roof-from-above.gif" width="100%" alt="Roofs break from above"><br>Roofs break from above</td></tr>
 <tr><td><img src="docs/06-meteor-blows-apart-house-in-woods.gif" width="100%" alt="A house in the woods blown apart"><br>A house in the woods blown apart</td><td><img src="docs/03-beam-hits-wooden-house.gif" width="100%" alt="The beam burns a wooden house"><br>The beam burns a wooden house</td></tr>
 <tr><td><img src="docs/04-beam-hits-brahmin-pen.gif" width="100%" alt="The beam hits the brahmin pen"><br>The beam hits the brahmin pen</td><td><img src="docs/07-meteors-hit-geckos-in-wasteland.gif" width="100%" alt="Meteors vs geckos"><br>Meteors vs geckos</td></tr>

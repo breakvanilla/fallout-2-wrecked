@@ -1,9 +1,9 @@
 diff --git a/src/destruct.cc b/src/destruct.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f402a968926
+index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13bbf3a098f
 --- /dev/null
 +++ b/src/destruct.cc
-@@ -0,0 +1,6936 @@
+@@ -0,0 +1,6992 @@
 +#include "destruct.h"
 +
 +#include <math.h>
@@ -3568,6 +3568,8 @@ index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f40
 +{
 +    destructNukeUpdate();
 +    destructNukeHoldFight();
++    // The next one acts on the player's floor.
++    bombViewHome();
 +}
 +
 +bool destructPlayerDying()
@@ -5174,9 +5176,9 @@ index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f40
 +    auto random = [&](int which) {
 +        return (destructHash(object->tile * 13 + which, object->fid) & 0xFFFF) / 65535.0f;
 +    };
-+    // The post.
-+    bool post = random(1) < 0.5f;
++    // The post, where the picture has something for it to stand on.
 +    int postX = (int)(width * (0.2f + 0.6f * random(2)));
++    bool post = random(1) < 0.5f && foot[postX] != -1;
 +    float lean = (random(3) - 0.5f) * 0.9f;
 +    int postWide = 3 + (int)(random(4) * 2.0f);
 +    float postHigh = 20.0f + (22.0f + 34.0f * grow) * random(5);
@@ -5361,13 +5363,13 @@ index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f40
 +    }
 +}
 +
-+// Takes the roofs from `from` to `to` ground pixels away, up to a ragged line.
 +// Whether the player sees the map the bomb is on.
 +static bool destructNukeSeen()
 +{
 +    return !gNuke.behind && gNuke.elevation == gElevation;
 +}
 +
++// Takes the roofs from `from` to `to` ground pixels away, up to a ragged line.
 +static void destructNukeRoofs(float from, float to, int centerX, int centerY)
 +{
 +    int elevation = gNuke.elevation;
@@ -5897,11 +5899,18 @@ index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f40
 +    }
 +}
 +
-+// A fight stands still until the wave is over, for nobody acts in it. The
-+// player can still end the view of the bomb.
++// A fight stands still for a wave on the player's floor or on the one that is
++// shown, for nobody acts in it, and for the player's death. The player can still
++// end the view of the bomb.
++static bool destructNukeHolds()
++{
++    bool here = gNuke.elevation == gElevation || gNuke.elevation == gDude->elevation;
++    return gNuke.active && (gNuke.playerHit || (here && !destructNukeDone()));
++}
++
 +static void destructNukeHoldFight()
 +{
-+    while (isInCombat() && gNuke.active && (!destructNukeDone() || gNuke.playerHit) && _game_user_wants_to_quit == 0 && !isoIsDisabled()) {
++    while (isInCombat() && destructNukeHolds() && _game_user_wants_to_quit == 0 && !isoIsDisabled()) {
 +        sharedFpsLimiter.mark();
 +        int eventCode = inputGetInput();
 +        destructNukeUpdate();
@@ -5954,6 +5963,7 @@ index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f40
 +    if (scars == nullptr || destructMapBlocked()) {
 +        return;
 +    }
++    bool swept = false;
 +    for (const NukeScar& scar : *scars) {
 +        int centerX;
 +        int centerY;
@@ -5974,6 +5984,10 @@ index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f40
 +        for (const auto& [object, distance] : back) {
 +            destructNukeRuin(object, distance, true, centerX, centerY, false);
 +        }
++        swept = swept || !back.empty();
++    }
++    if (swept) {
++        tileWindowRefresh();
 +    }
 +}
 +
@@ -6097,6 +6111,45 @@ index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f40
 +    return gDestructInitialized && destructNukeShows() && gNuke.elevation == gElevation && !isoIsDisabled();
 +}
 +
++// The game fades the screen to black or white with its palette. The cloud has
++// more colors, so it goes into the picture without the fade, and then the
++// whole fades.
++static void destructRenderCloud(const uint32_t* source, uint32_t* pixels, int pitch, int width, int height, const CloudView& view, const std::vector<CloudPiece>& pieces, const unsigned char* palette)
++{
++    constexpr int kFull = 63;
++    const int black = palette[_colorTable[0] * 3];
++    const int white = palette[_colorTable[0x7FFF] * 3];
++    if (black == 0 && white == kFull) {
++        cloudRender(source, pixels, pitch, width, height, view, pieces, palette);
++        return;
++    }
++
++    const int span = std::max(1, white - black);
++    unsigned char clearPalette[768];
++    for (int index = 0; index < 768; index++) {
++        clearPalette[index] = std::clamp((palette[index] - black) * kFull / span, 0, kFull);
++    }
++    uint32_t clear[256];
++    uint32_t faded[256];
++    for (int value = 0; value < 256; value++) {
++        clear[value] = std::clamp((value - black * 4) * kFull / span, 0, 255);
++        faded[value] = std::min(255, black * 4 + value * (white - black) / kFull);
++    }
++    auto change = [&](const uint32_t* from, uint32_t* to, const uint32_t* values) {
++        nukeSplit(height, 16, [&](int first, int last) {
++            for (int index = first * pitch; index < last * pitch; index++) {
++                const uint32_t color = from[index];
++                to[index] = 0xFF000000 | values[(color >> 16) & 0xFF] << 16 | values[(color >> 8) & 0xFF] << 8 | values[color & 0xFF];
++            }
++        });
++    };
++    static std::vector<uint32_t> picture;
++    picture.resize((size_t)height * pitch);
++    change(source, picture.data(), clear);
++    cloudRender(picture.data(), pixels, pitch, width, height, view, pieces, clearPalette);
++    change(pixels, pixels, faded);
++}
++
 +// As many windows as the engine can have.
 +static constexpr int kWindows = 50;
 +
@@ -6145,7 +6198,7 @@ index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f40
 +    }
 +    destructPrepareColors();
 +    // Only the palette on the screen has the glowing colors.
-+    cloudRender(source, pixels, pitch, width, height, view, pieces, _getSystemPalette());
++    destructRenderCloud(source, pixels, pitch, width, height, view, pieces, _getSystemPalette());
 +    // The bar below the map.
 +    std::copy(source + (size_t)height * pitch, source + (size_t)rows * pitch, pixels + (size_t)height * pitch);
 +
@@ -6334,7 +6387,7 @@ index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f40
 +    gDestructMap = destructMapKey(gMapHeader.name);
 +    gDamageIndexDirty = true;
 +    gNukeSweep = true;
-+    bombMapEnter();
++    bombPlayerArrives();
 +}
 +
 +void destructMapSave(bool leaving)
@@ -6714,10 +6767,13 @@ index 0000000000000000000000000000000000000000..ee97b300a9761e225b42ba2538884f40
 +            NukeScar scar;
 +            scar.shadows.resize(kNukeShadows * 2);
 +            ok = fileRead(numbers, 4, 3, stream) == 3 && fileRead(&(scar.seed), 4, 1, stream) == 1 && fileRead(scar.shadows.data(), 2, scar.shadows.size(), stream) == scar.shadows.size();
++            if (!ok) {
++                break;
++            }
 +            scar.elevation = numbers[0];
 +            scar.tile = numbers[1];
 +            scar.crater = numbers[2];
-+            if (ok && elevationIsValid(scar.elevation) && tileIsValid(scar.tile)) {
++            if (elevationIsValid(scar.elevation) && tileIsValid(scar.tile)) {
 +                gDestructScars[name].push_back(std::move(scar));
 +            }
 +        }

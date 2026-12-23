@@ -289,10 +289,10 @@ index 3893e21ea5aecbf281d52701330b8bdec2474744..607931361cbb56543d54e65191d70aa6
      } while (r >= l);
  
 diff --git a/src/combat.cc b/src/combat.cc
-index 825a57343fe68b3870df43e098a3d8a2f722b843..57f6f7930d6b9712381a6ecc4f645bc7bcb725f4 100644
+index 825a57343fe68b3870df43e098a3d8a2f722b843..2ee98191fea049619083d4f4ff3698b12fade093 100644
 --- a/src/combat.cc
 +++ b/src/combat.cc
-@@ -4,6 +4,8 @@
+@@ -4,14 +4,18 @@
  #include <stdio.h>
  #include <string.h>
  
@@ -301,7 +301,9 @@ index 825a57343fe68b3870df43e098a3d8a2f722b843..57f6f7930d6b9712381a6ecc4f645bc7
  #include "actions.h"
  #include "animation.h"
  #include "art.h"
-@@ -12,6 +14,7 @@
++#include "bomb.h"
+ #include "color.h"
+ #include "combat_ai.h"
  #include "critter.h"
  #include "db.h"
  #include "debug.h"
@@ -309,7 +311,7 @@ index 825a57343fe68b3870df43e098a3d8a2f722b843..57f6f7930d6b9712381a6ecc4f645bc7
  #include "display_monitor.h"
  #include "draw.h"
  #include "elevator.h"
-@@ -2098,9 +2101,9 @@ int combatLoad(File* stream)
+@@ -2098,9 +2102,9 @@ int combatLoad(File* stream)
          Object* obj = objectFindFirst();
          while (obj != nullptr) {
              if (PID_TYPE(obj->pid) == OBJ_TYPE_CRITTER) {
@@ -322,19 +324,19 @@ index 825a57343fe68b3870df43e098a3d8a2f722b843..57f6f7930d6b9712381a6ecc4f645bc7
              }
              obj = objectFindNext();
          }
-@@ -2854,6 +2857,11 @@ void _combat_over_from_load()
- // Give exp for destroying critter.
- //
- // 0x4221B4
+@@ -2851,6 +2855,11 @@ void _combat_over_from_load()
+     _combat_end_due_to_load = 1;
+ }
+ 
 +int combatGetExperience()
 +{
 +    return _combat_exps;
 +}
 +
- void _combat_give_exps(int exp_points)
- {
-     MessageListItem v7;
-@@ -3323,6 +3331,9 @@ static int _combat_turn(Object* obj, bool a2)
+ // Give exp for destroying critter.
+ //
+ // 0x4221B4
+@@ -3323,6 +3332,9 @@ static int _combat_turn(Object* obj, bool a2)
          }
      }
  
@@ -344,7 +346,16 @@ index 825a57343fe68b3870df43e098a3d8a2f722b843..57f6f7930d6b9712381a6ecc4f645bc7
      if ((gDude->data.critter.combat.results & DAM_DEAD) != 0) {
          return -1;
      }
-@@ -4016,8 +4027,8 @@ void _compute_explosion_on_extras(Attack* attack, bool isFromAttacker, bool isGr
+@@ -3379,6 +3391,8 @@ void _combat(CombatStartData* csd)
+ {
+     ScopedGameMode gm(GameMode::kCombat);
+ 
++    bombViewHome();
++
+     if (csd == nullptr
+         || (csd->attacker == nullptr || csd->attacker->elevation == gElevation)
+         || (csd->defender == nullptr || csd->defender->elevation == gElevation)) {
+@@ -4016,8 +4030,8 @@ void _compute_explosion_on_extras(Attack* attack, bool isFromAttacker, bool isGr
      int tile = -1;
      int ringFirstTile = explosionTile;
  
@@ -355,7 +366,7 @@ index 825a57343fe68b3870df43e098a3d8a2f722b843..57f6f7930d6b9712381a6ecc4f645bc7
      // Check adjacent tiles for possible targets, going ring-by-ring
      while (attack->extrasLength < maxTargets) {
          if (radius != 0 && (tile == -1 || (tile = tileGetTileInDirection(tile, rotation, 1)) != ringFirstTile)) {
-@@ -4941,12 +4952,19 @@ void _combat_display(Attack* attack)
+@@ -4941,12 +4955,19 @@ void _combat_display(Attack* attack)
          }
      } else if (mainCritter != nullptr) {
          mainCritterName = objectGetName(mainCritter);
@@ -583,7 +594,7 @@ index 567548e4a2f7a666b2f67f49b66780d925b1b270..d11f8aefc35afc9904565cf6ea80a1a9
  
  #endif /* LOAD_SAVE_GAME_H */
 diff --git a/src/map.cc b/src/map.cc
-index e73109f0ef43da204ce93c0e3a202a34c483bbd9..c487335837224fda8bdb8e494a2331f29a6404e0 100644
+index e73109f0ef43da204ce93c0e3a202a34c483bbd9..5d70162dab9a2a32a6e5eeb6851cb7b86508d56d 100644
 --- a/src/map.cc
 +++ b/src/map.cc
 @@ -8,6 +8,7 @@
@@ -627,7 +638,16 @@ index e73109f0ef43da204ce93c0e3a202a34c483bbd9..c487335837224fda8bdb8e494a2331f2
      windowDestroy(gIsoWindow);
  
      // NOTE: Uninline.
-@@ -602,6 +608,10 @@ int mapGetCurrentMap()
+@@ -378,6 +384,8 @@ int mapSetElevation(int elevation)
+ 
+     gElevation = elevation;
+ 
++    bombPlayerArrives();
++
+     reg_anim_clear(gDude);
+     _dude_stand(gDude, gDude->rotation, gDude->fid);
+     _partyMemberSyncPosition();
+@@ -602,6 +610,10 @@ int mapGetCurrentMap()
  // 0x4826C0
  int mapScroll(int dx, int dy)
  {
@@ -638,7 +658,7 @@ index e73109f0ef43da204ce93c0e3a202a34c483bbd9..c487335837224fda8bdb8e494a2331f2
      if (getTicksSince(gIsoWindowScrollTimestamp) < 33) {
          return -2;
      }
-@@ -738,6 +748,7 @@ void mapNewMap()
+@@ -738,6 +750,7 @@ void mapNewMap()
      gMapHeader.enteringTile = 20100;
      _obj_remove_all();
      animationStop();
@@ -646,7 +666,7 @@ index e73109f0ef43da204ce93c0e3a202a34c483bbd9..c487335837224fda8bdb8e494a2331f2
  
      // NOTE: Uninline.
      mapGlobalVariablesFree();
-@@ -912,6 +923,8 @@ static int mapLoad(File* stream)
+@@ -912,6 +925,8 @@ static int mapLoad(File* stream)
  
      if ((gMapHeader.flags & 1) == 0) {
          _map_fix_critter_combat_data();
@@ -655,7 +675,7 @@ index e73109f0ef43da204ce93c0e3a202a34c483bbd9..c487335837224fda8bdb8e494a2331f2
      }
  
      error = "Error setting map elevation";
-@@ -992,6 +1005,7 @@ err:
+@@ -992,6 +1007,7 @@ err:
          rc = -1;
      } else {
          _obj_preload_art_cache(gMapHeader.flags);
@@ -663,7 +683,16 @@ index e73109f0ef43da204ce93c0e3a202a34c483bbd9..c487335837224fda8bdb8e494a2331f2
      }
  
      _partyMemberRecoverLoad();
-@@ -1304,6 +1318,18 @@ static void _map_fix_critter_combat_data()
+@@ -1236,6 +1252,8 @@ int mapHandleTransition()
+         return 0;
+     }
+ 
++    bombViewHome();
++
+     gameMouseObjectsHide();
+ 
+     gameMouseSetCursor(MOUSE_CURSOR_NONE);
+@@ -1304,6 +1322,18 @@ static void _map_fix_critter_combat_data()
      }
  }
  
@@ -682,7 +711,7 @@ index e73109f0ef43da204ce93c0e3a202a34c483bbd9..c487335837224fda8bdb8e494a2331f2
  // map_save
  // 0x483850
  static int _map_save()
-@@ -1431,10 +1457,12 @@ int _map_save_in_game(bool a1)
+@@ -1431,10 +1461,12 @@ int _map_save_in_game(bool a1)
      }
  
      animationStop();
@@ -695,7 +724,7 @@ index e73109f0ef43da204ce93c0e3a202a34c483bbd9..c487335837224fda8bdb8e494a2331f2
          _partyMemberPrepLoad();
          _partyMemberPrepItemSaveAll();
          scriptsExecMapExitProc();
-@@ -1456,6 +1484,7 @@ int _map_save_in_game(bool a1)
+@@ -1456,6 +1488,7 @@ int _map_save_in_game(bool a1)
      if (a1 && !wmMapIsSaveable()) {
          debugPrint("\nNot saving RANDOM encounter map.");
  

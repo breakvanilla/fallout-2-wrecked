@@ -1,9 +1,9 @@
 diff --git a/src/bomb.cc b/src/bomb.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..054765776075dd00339b7ffccbe4eccca5ef1d0d
+index 0000000000000000000000000000000000000000..31530a7da8975f2931e1d9161132aafe8a5716e0
 --- /dev/null
 +++ b/src/bomb.cc
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,646 @@
 +#include "bomb.h"
 +
 +#include <math.h>
@@ -441,6 +441,14 @@ index 0000000000000000000000000000000000000000..054765776075dd00339b7ffccbe4eccc
 +    viewStart(BOMB_VIEW_RETURNING, gDude->tile, gDude->elevation, 0.5f);
 +}
 +
++void bombViewHome()
++{
++    if (bombHoldsView() && gElevation != gDude->elevation) {
++        viewReturn();
++        viewUpdate();
++    }
++}
++
 +bool bombHoldsView()
 +{
 +    return gBombView != BOMB_VIEW_PLAYER;
@@ -481,7 +489,7 @@ index 0000000000000000000000000000000000000000..054765776075dd00339b7ffccbe4eccc
 +    return eventCode == -2 || eventCode == KEY_HOME;
 +}
 +
-+void bombMapEnter()
++void bombPlayerArrives()
 +{
 +    gBombView = BOMB_VIEW_PLAYER;
 +}
@@ -644,10 +652,10 @@ index 0000000000000000000000000000000000000000..054765776075dd00339b7ffccbe4eccc
 +} // namespace fallout
 diff --git a/src/bomb.h b/src/bomb.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..52ac5dd6f9caa22602cf3d9db1758426106f0024
+index 0000000000000000000000000000000000000000..47aa81cedf2c335e7ee14c21a08d6e789d333a7c
 --- /dev/null
 +++ b/src/bomb.h
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,87 @@
 +#ifndef FALLOUT_BOMB_H_
 +#define FALLOUT_BOMB_H_
 +
@@ -702,7 +710,8 @@ index 0000000000000000000000000000000000000000..52ac5dd6f9caa22602cf3d9db1758426
 +// with them.
 +void bombsGoOffBehind();
 +
-+void bombMapEnter();
++// The player comes to a map or a floor: the view is there.
++void bombPlayerArrives();
 +// All the time: the counter.
 +void bombTick();
 +// From the game loop.
@@ -710,6 +719,9 @@ index 0000000000000000000000000000000000000000..52ac5dd6f9caa22602cf3d9db1758426
 +// Whether the view is away from the player and takes this input.
 +bool bombTakesInput(int eventCode);
 +bool bombHoldsView();
++// Back to the player at once from a bomb on another floor: fights and ways to
++// another floor or map start on the floor that is shown.
++void bombViewHome();
 +
 +// Puts the view on the player while a game is saved, for a save keeps it.
 +class BombSaveView {
@@ -733,10 +745,10 @@ index 0000000000000000000000000000000000000000..52ac5dd6f9caa22602cf3d9db1758426
 +#endif /* FALLOUT_BOMB_H_ */
 diff --git a/src/cloud.cc b/src/cloud.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..21e0787a3ca12ef0999781e86e0c542c5ddf4a96
+index 0000000000000000000000000000000000000000..e07565d855e429fdb92a76efb4d7558a1d065670
 --- /dev/null
 +++ b/src/cloud.cc
-@@ -0,0 +1,1021 @@
+@@ -0,0 +1,1026 @@
 +#include "cloud.h"
 +
 +#include <math.h>
@@ -1200,8 +1212,13 @@ index 0000000000000000000000000000000000000000..21e0787a3ca12ef0999781e86e0c542c
 +
 +float cloudTime()
 +{
++    // Known also after the cloud is gone from memory.
++    static float time = 19.0f;
 +    const Cloud* cloud = cloudReady();
-+    return cloud != nullptr ? cloud->info.time : 19.0f;
++    if (cloud != nullptr) {
++        time = cloud->info.time;
++    }
++    return time;
 +}
 +
 +float cloudPace(float age)
@@ -1760,7 +1777,7 @@ index 0000000000000000000000000000000000000000..21e0787a3ca12ef0999781e86e0c542c
 +} // namespace fallout
 diff --git a/src/cloud.h b/src/cloud.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..230e5a9bafddf298baafd704effc875b9c6730d6
+index 0000000000000000000000000000000000000000..a1ccda636982951ebc9837d2e71bce15470b17d1
 --- /dev/null
 +++ b/src/cloud.h
 @@ -0,0 +1,78 @@
@@ -1774,8 +1791,8 @@ index 0000000000000000000000000000000000000000..230e5a9bafddf298baafd704effc875b
 +
 +namespace fallout {
 +
-+// Palette indices from here up glow: lighting leaves them alone and the
-+// palette animates some of them.
++// Palette indices from here up glow: the game's lighting leaves them alone and
++// the palette animates some of them. The cloud's own light still falls on them.
 +constexpr int kGlowStart = 0xE5;
 +
 +// What to draw of a nuclear explosion.

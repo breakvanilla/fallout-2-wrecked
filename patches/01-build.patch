@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 5e03941804372cfa3acf4626c4d8769afdd38624..e04dcc30dcef392ee9f8ed08d5592035216ef0f0 100644
+index 5e03941804372cfa3acf4626c4d8769afdd38624..faeb1ff73d66fb4e204fa43fc0f7d341bcba7c0e 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -16,6 +16,9 @@ endif()
@@ -101,8 +101,8 @@ index 5e03941804372cfa3acf4626c4d8769afdd38624..e04dcc30dcef392ee9f8ed08d5592035
 -    set(MACOSX_BUNDLE_SHORT_VERSION_STRING "1.3.0")
 -    set(MACOSX_BUNDLE_BUNDLE_VERSION "1.3.0")
 +    set(MACOSX_BUNDLE_GUI_IDENTIFIER "com.breakvanilla.wrecked-fallout-2")
-+    set(MACOSX_BUNDLE_SHORT_VERSION_STRING "1.1.0")
-+    set(MACOSX_BUNDLE_BUNDLE_VERSION "1.1.0")
++    set(MACOSX_BUNDLE_SHORT_VERSION_STRING "1.2.0")
++    set(MACOSX_BUNDLE_BUNDLE_VERSION "1.2.0")
  endif()
  
  add_subdirectory("third_party/fpattern")

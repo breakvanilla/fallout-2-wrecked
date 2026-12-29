@@ -1,9 +1,9 @@
 diff --git a/src/destruct.cc b/src/destruct.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13bbf3a098f
+index 0000000000000000000000000000000000000000..cfc37be084ac9cb74487324a455af05799033d18
 --- /dev/null
 +++ b/src/destruct.cc
-@@ -0,0 +1,6992 @@
+@@ -0,0 +1,7362 @@
 +#include "destruct.h"
 +
 +#include <math.h>
@@ -46,6 +46,7 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +#include "proto.h"
 +#include "proto_types.h"
 +#include "scripts.h"
++#include "settings.h"
 +#include "svga.h"
 +#include "tile.h"
 +#include "window_manager.h"
@@ -61,7 +62,7 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +
 +// Screen pixels per second squared.
 +static constexpr float kGravity = 700.0f;
-+static constexpr size_t kMaxParticles = 9000;
++static constexpr size_t kMaxParticles = 24000;
 +static constexpr int kPendingCount = 16;
 +static constexpr float kFlashTime = 0.25f;
 +static constexpr float kShakeTime = 0.5f;
@@ -152,6 +153,10 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +    float suck;
 +    float goX;
 +    float goY;
++    // Seconds until it comes off.
++    float hold;
++    // Of a creature: does not shine as it turns, and chars on the ground.
++    bool dull;
 +    bool burning;
 +    std::vector<unsigned char> pixels;
 +    // The ground tile, for the draw order.
@@ -183,6 +188,8 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +    int height;
 +    std::vector<unsigned char> pixels;
 +    const DestructSprite* resolved;
++    // Blood, which outlasts the debris that comes down after it.
++    bool stain = false;
 +} Decal;
 +
 +typedef struct PendingBlast {
@@ -440,6 +447,8 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +    // the player: a save ends the first at once.
 +    float reached;
 +    float playerReached;
++    // How far the ground is cleared of old marks.
++    float wiped;
 +    // The wave has reached the player, whose death waits for the picture.
 +    bool playerHit;
 +    int experience;
@@ -1036,10 +1045,10 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +
 +    decals->push_back(std::move(decal));
 +
-+    // Oldest debris goes first; craters and piles only once no debris is left.
++    // Oldest debris goes first; craters, piles and blood only once no debris is left.
 +    if ((int)decals->size() > gDestructConfig.maxDecals) {
 +        auto it = std::find_if(decals->begin(), decals->end(), [](const Decal& other) {
-+            return other.kind == DECAL_PIXELS;
++            return other.kind == DECAL_PIXELS && !other.stain;
 +        });
 +        decals->erase(it != decals->end() ? it : decals->begin());
 +    }
@@ -1360,7 +1369,7 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +        }
 +        int middleX = (particleRect.left + particleRect.right) / 2;
 +        int middleY = (particleRect.top + particleRect.bottom) / 2;
-+        int level = std::clamp((int)(128.0f * (0.62f + 0.5f * fabsf(cosf(particle.tip)))), 0, 160);
++        int level = std::clamp((int)(128.0f * (0.62f + 0.5f * fabsf(cosf(particle.tip)))), 0, particle.dull ? 128 : 160);
 +        SlabPose pose = destructSlabPose(particle);
 +        for (int y = clipped.top; y <= clipped.bottom; y++) {
 +            unsigned char* dest = gDestructBuffer + y * gDestructPitch;
@@ -1703,8 +1712,8 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +    particle.dead = false;
 +    particle.width = 0;
 +    particle.height = 0;
-+    particle.angle = particle.turn = particle.tip = particle.tipping = particle.suck = particle.goX = particle.goY = 0.0f;
-+    particle.burning = false;
++    particle.angle = particle.turn = particle.tip = particle.tipping = particle.suck = particle.goX = particle.goY = particle.hold = 0.0f;
++    particle.dull = particle.burning = false;
 +    particle.tile = anchor;
 +    particle.hasDrawn = false;
 +    return particle;
@@ -4270,6 +4279,9 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +                unsigned char color = at(x, y);
 +                if (color != 0 && color < kGlowStart) {
 +                    int level = at(x, y - 1) == 0 ? 138 : (at(x, y + 1) == 0 ? 40 : 90);
++                    if (particle->dull) {
++                        level = level * 2 / 3;
++                    }
 +                    color = std::max((unsigned char)1, intensityColorTable[color][level]);
 +                }
 +                debris.pixels[(size_t)y * debris.width + x] = color;
@@ -4331,6 +4343,10 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +
 +    switch (particle->kind) {
 +    case PARTICLE_SLAB: {
++        if (particle->hold > 0.0f) {
++            particle->hold -= dt;
++            return;
++        }
 +        particle->angle += particle->turn * dt;
 +        particle->tip += particle->tipping * dt;
 +        if (particle->suck > 0.0f && particle->age > particle->suck) {
@@ -4822,21 +4838,39 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +            continue;
 +        }
 +
-+        float reach = destructScarReach(scar);
++        float reach = std::max(0.0f, destructScarReach(scar));
 +        Rect area = { centerX - (int)reach, centerY - (int)(reach / 2), centerX + (int)reach, centerY + (int)(reach / 2) };
 +        Rect clipped;
-+        if (reach <= 0.0f || !destructClip(&area, rect, &clipped)) {
-+            continue;
++        if (reach > 0.0f && destructClip(&area, rect, &clipped)) {
++            // Parts not seen before are drawn first.
++            destructDrawScars(scar, number, destructMissingScars(number, { clipped.left - centerX, clipped.top - centerY, clipped.right - centerX, clipped.bottom - centerY }));
 +        }
 +
-+        // Parts not seen before are drawn first.
-+        destructDrawScars(scar, number, destructMissingScars(number, { clipped.left - centerX, clipped.top - centerY, clipped.right - centerX, clipped.bottom - centerY }));
++        area = { centerX - (int)kNukeGround, centerY - (int)(kNukeGround / 2), centerX + (int)kNukeGround, centerY + (int)(kNukeGround / 2) };
++        if (!destructClip(&area, rect, &clipped)) {
++            continue;
++        }
 +
 +        nukeSplit(clipped.bottom - clipped.top + 1, kScarRows, [&](int first, int last) {
 +            for (int y = clipped.top + first; y < clipped.top + last; y++) {
 +                int dy = y - centerY;
++                unsigned char* dest = gDestructBuffer + y * gDestructPitch;
++                const unsigned char* bare = floor.empty() ? dest : floor.data() + (size_t)(y - kept.top) * keptWidth - kept.left;
++                // Ahead of the burnt ground filler is dark too: the wave takes
++                // the pictures over it away before the ground there burns.
++                int wide = (int)sqrtf(kNukeGround * kNukeGround - 4.0f * dy * dy);
++                int left = std::max(clipped.left, centerX - wide);
++                int right = std::min(clipped.right, centerX + wide);
++                auto hideFiller = [&](int start, int end) {
++                    for (int x = std::max(left, start); x <= std::min(right, end); x++) {
++                        if (filler[bare[x]]) {
++                            dest[x] = gDestructDark;
++                        }
++                    }
++                };
 +                float across = reach * reach - 4.0f * dy * dy;
 +                if (across <= 0.0f) {
++                    hideFiller(left, right);
 +                    continue;
 +                }
 +                int half = (int)sqrtf(across);
@@ -4846,10 +4880,10 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +                };
 +                int from = std::max(clipped.left, centerX - ragged(-1));
 +                int to = std::min(clipped.right, centerX + ragged(1));
++                hideFiller(left, from - 1);
++                hideFiller(to + 1, right);
 +                int row = destructChunk(dy, kScarHeight);
 +                int inRow = dy - row * kScarHeight;
-+                unsigned char* dest = gDestructBuffer + y * gDestructPitch;
-+                const unsigned char* bare = floor.empty() ? dest : floor.data() + (size_t)(y - kept.top) * keptWidth - kept.left;
 +                for (int x = from; x <= to;) {
 +                    int dx = x - centerX;
 +                    int column = destructChunk(dx, kScarWidth);
@@ -4971,13 +5005,13 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +}
 +
 +// Pieces of the art about `size` pixels wide, thrown away from ground zero.
-+static void destructNukeTear(const DestructFrame& frame, Object* object, float east, float south, float force, int size)
++static void destructNukeTear(const DestructFrame& frame, int tile, int elevation, float east, float south, float force, int size)
 +{
 +    int anchorX;
 +    int anchorY;
 +    int goX;
 +    int goY;
-+    if (!destructTileCenter(object->tile, object->elevation, &anchorX, &anchorY) || !destructTileCenter(gNuke.tile, gNuke.elevation, &goX, &goY)) {
++    if (!destructTileCenter(tile, elevation, &anchorX, &anchorY) || !destructTileCenter(gNuke.tile, gNuke.elevation, &goX, &goY)) {
 +        return;
 +    }
 +    int seed = destructPick(100000);
@@ -5032,7 +5066,7 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +            if (piece.solid < 14) {
 +                continue;
 +            }
-+            Particle slab = destructNewParticle(PARTICLE_SLAB, object->tile, object->elevation);
++            Particle slab = destructNewParticle(PARTICLE_SLAB, tile, elevation);
 +            slab.width = side - 2 * piece.marginX;
 +            slab.height = side - 2 * piece.marginY;
 +            slab.pixels.resize((size_t)slab.width * slab.height);
@@ -5062,6 +5096,326 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +            }
 +            destructAddParticle(std::move(slab));
 +        }
++    }
++}
++
++// Whether the player sees the map the bomb is on.
++static bool destructNukeSeen()
++{
++    return !gNuke.behind && gNuke.elevation == gElevation;
++}
++
++// Seconds the wave takes to cross a creature.
++static constexpr float kNukeBodyCross = 0.12f;
++
++typedef enum NukeBodyKind {
++    NUKE_BODY_FLESH,
++    NUKE_BODY_PLANT,
++    NUKE_BODY_METAL,
++    NUKE_BODY_ASH,
++} NukeBodyKind;
++
++// A creature as the wave finds it.
++typedef struct NukeBody {
++    DestructFrame frame;
++    NukeBodyKind kind;
++    int tile;
++} NukeBody;
++
++static bool destructNukeBurnt(Object* critter)
++{
++    switch (FID_ANIM_TYPE(critter->fid)) {
++    case ANIM_CHARRED_BODY:
++    case ANIM_BURNED_TO_NOTHING:
++    case ANIM_ELECTRIFIED_TO_NOTHING:
++    case ANIM_MELTED_TO_NOTHING:
++    case ANIM_CHARRED_BODY_SF:
++    case ANIM_BURNED_TO_NOTHING_SF:
++    case ANIM_ELECTRIFIED_TO_NOTHING_SF:
++    case ANIM_MELTED_TO_NOTHING_SF:
++        return true;
++    }
++    return false;
++}
++
++// Children and burnt bodies go to ash, and with little violence set everyone
++// but robots does.
++static NukeBodyKind destructNukeBodyKind(Object* critter)
++{
++    int type = critterGetKillType(critter);
++    if (type == KILL_TYPE_ROBOT) {
++        return NUKE_BODY_METAL;
++    }
++    if (type == KILL_TYPE_CHILD || destructNukeBurnt(critter) || settings.preferences.violence_level <= VIOLENCE_LEVEL_MINIMAL) {
++        return NUKE_BODY_ASH;
++    }
++    return type == KILL_TYPE_PLANT ? NUKE_BODY_PLANT : NUKE_BODY_FLESH;
++}
++
++// Whether the player sees what is on this tile of the bomb's floor.
++static bool destructNukeInView(int tile)
++{
++    int x;
++    int y;
++    return destructNukeSeen() && destructTileCenter(tile, gNuke.elevation, &x, &y)
++        && x > -80 && x < gDestructWidth + 80 && y > -120 && y < gDestructHeight + 120;
++}
++
++// False when there is nothing of the creature to see, or nothing breaks here.
++static bool destructNukeFindBody(Object* critter, NukeBody* body)
++{
++    if (destructMapBlocked() || (critter->flags & OBJECT_HIDDEN) != 0 || !destructNukeInView(critter->tile) || !destructObjectFrame(critter, &(body->frame))) {
++        return false;
++    }
++    body->kind = destructNukeBodyKind(critter);
++    body->tile = critter->tile;
++    return true;
++}
++
++// The glowing colors have no shades.
++static unsigned char destructShade(unsigned char color, int level)
++{
++    return color < kGlowStart ? intensityColorTable[color][level] : gDestructDark;
++}
++
++// Dark enough for the light of the fire, which brightens it.
++static unsigned char destructNukeBlood()
++{
++    static const unsigned char shades[] = { destructNearest(60, 4, 0), destructNearest(48, 24, 0), destructNearest(56, 24, 20), destructNearest(32, 16, 16), destructNearest(24, 8, 8) };
++    return shades[destructPick(5)];
++}
++
++// Takes the shadow out of a creature's picture: the nearly black color that
++// covers most ground at its feet.
++static void destructNukeUnshade(DestructFrame* frame)
++{
++    auto flat = [&](int x, int y) {
++        size_t at = (size_t)y * frame->width + x;
++        unsigned char color = frame->pixels[at];
++        return color != 0 && x > 0 && frame->pixels[at - 1] == color && frame->pixels[at - frame->width] == color;
++    };
++    int count[256] = {};
++    for (int y = std::max(1, frame->height / 2); y < frame->height; y++) {
++        for (int x = 0; x < frame->width; x++) {
++            if (flat(x, y)) {
++                count[frame->pixels[(size_t)y * frame->width + x]]++;
++            }
++        }
++    }
++    int shadow = (int)(std::max_element(count, count + 256) - count);
++    int r;
++    int g;
++    int b;
++    destructColorRgb((unsigned char)shadow, &r, &g, &b);
++    if (count[shadow] < 12 || std::max({ r, g, b }) > 44) {
++        return;
++    }
++    std::replace(frame->pixels.begin() + (size_t)(frame->height / 2) * frame->width, frame->pixels.end(), (unsigned char)shadow, (unsigned char)0);
++}
++
++// Blood on the ground, drawn out by the wave; `area`: the creature's pixels.
++static void destructNukeStain(int tile, float east, float south, int area)
++{
++    float streak = std::clamp(sqrtf((float)area) * 1.2f, 14.0f, 64.0f);
++    int reach = (int)streak + 2;
++    Decal stain;
++    stain.kind = DECAL_PIXELS;
++    stain.elevation = gNuke.elevation;
++    stain.tile = tile;
++    stain.x = 16 - reach;
++    stain.y = 8 - reach / 2;
++    stain.frame = 0;
++    memset(stain.colors, 0, sizeof(stain.colors));
++    stain.width = reach * 2;
++    stain.height = reach;
++    stain.resolved = nullptr;
++    stain.stain = true;
++    stain.pixels.assign((size_t)stain.width * stain.height, 0);
++    const unsigned char burnt = destructNearest(26, 18, 14);
++    int seed = destructPick(100000);
++    for (int y = 0; y < stain.height; y++) {
++        for (int x = 0; x < stain.width; x++) {
++            float mapX = (float)(x - reach);
++            float mapY = (float)(y * 2 - reach);
++            float along = (mapX * east + mapY * south) / streak;
++            float across = (mapY * east - mapX * south) / streak;
++            float inside = 1.0f - fabsf(along - 0.35f) / 0.6f - fabsf(across) / 0.3f;
++            // Too far out for the ragged edge.
++            if (inside <= -0.5f) {
++                continue;
++            }
++            float ragged = destructNoise(mapX, mapY, 11.0f, seed);
++            float wet = inside + (ragged - 0.5f) * 1.5f;
++            // Thin at the edge, burnt in most places.
++            if (wet > 0.25f && destructBetween(0.0f, 0.4f) < wet - 0.1f) {
++                stain.pixels[(size_t)y * stain.width + x] = destructNoise(mapX, mapY, 5.0f, seed + 1) > 0.52f ? destructNukeBlood() : burnt;
++            }
++        }
++    }
++    destructAddDecal(std::move(stain));
++}
++
++// The wave tears a creature's own picture to pieces, with what is in it.
++static void destructNukeTearBody(const NukeBody& body)
++{
++    int elevation = gNuke.elevation;
++    const DestructFrame& frame = body.frame;
++    int centerX;
++    int centerY;
++    if (!destructTileCenter(gNuke.tile, elevation, &centerX, &centerY)) {
++        return;
++    }
++    float east = (float)(frame.groundX - centerX);
++    float south = (frame.groundY - centerY) * 2.0f;
++    float length = hypotf(east, south);
++    if (length < 1.0f) {
++        // On the bomb itself: any way.
++        float angle = destructBetween(0.0f, 6.2831853f);
++        east = cosf(angle);
++        south = sinf(angle);
++    } else {
++        east /= length;
++        south /= length;
++    }
++
++    // It lies there charred, and only parts of it fly.
++    bool stays = destructNukeDistance(body.tile, elevation, centerX, centerY) > kNukeBare;
++    bool ash = body.kind == NUKE_BODY_ASH;
++    bool flesh = body.kind == NUKE_BODY_FLESH;
++    int area = (int)std::count_if(frame.pixels.begin(), frame.pixels.end(), [](unsigned char color) { return color != 0; });
++    int size = std::clamp((int)(sqrtf((float)area) / 2.7f), 7, 18);
++    float left = (float)(frame.left - frame.groundX);
++    float top = (float)(frame.groundY - frame.top);
++    size_t first = gParticles.size();
++    size_t small = first;
++    if (ash) {
++        destructNukeTear(frame, body.tile, elevation, east, south, 0.7f, 5);
++    } else {
++        // Some parts stay whole and fly farther.
++        DestructFrame parts = frame;
++        destructNukeUnshade(&parts);
++        DestructFrame rest = parts;
++        int seed = destructPick(100000);
++        for (int pixel = 0; pixel < (int)frame.pixels.size(); pixel++) {
++            bool whole = destructNoise((float)(pixel % frame.width), (float)(pixel / frame.width), size * 1.8f, seed) > 0.5f;
++            (whole ? rest : parts).pixels[pixel] = 0;
++        }
++        destructNukeTear(parts, body.tile, elevation, east, south, 1.7f, size * 2);
++        small = gParticles.size();
++        destructNukeTear(rest, body.tile, elevation, east, south, 1.3f, size);
++    }
++    for (size_t index = first; index < gParticles.size(); index++) {
++        Particle& piece = gParticles[index];
++        piece.dead = stays && destructPick(100) < 60;
++        if (ash) {
++            piece.keep = piece.burning = false;
++            for (unsigned char& color : piece.pixels) {
++                color = color != 0 ? destructShade(color, 40) : color;
++            }
++            continue;
++        }
++        piece.dull = true;
++        float push = index < small ? destructBetween(200.0f, 420.0f) : destructBetween(90.0f, 260.0f);
++        piece.vx += east * push;
++        piece.vy += south * push * 0.5f;
++        // The wave crosses the body: the side it comes from goes first.
++        float across = (piece.x - left - frame.width * 0.5f) * east + (top - frame.height * 0.5f - piece.z) * south;
++        float half = (fabsf(east) * frame.width + fabsf(south) * frame.height) * 0.5f + 1.0f;
++        piece.hold = kNukeBodyCross * std::clamp(0.5f + across / half * 0.5f, 0.0f, 1.0f);
++        // Where its first pixel was on the creature.
++        int fromX = (int)lroundf(piece.x - left) - piece.width / 2;
++        int fromY = (int)lroundf(piece.y - piece.z + top) - piece.height / 2;
++        auto torn = [&](int x, int y) {
++            bool inPiece = x >= 0 && y >= 0 && x < piece.width && y < piece.height && piece.pixels[(size_t)y * piece.width + x] != 0;
++            int bodyX = fromX + x;
++            int bodyY = fromY + y;
++            return !inPiece && bodyX >= 0 && bodyY >= 0 && bodyX < frame.width && bodyY < frame.height && frame.pixels[(size_t)bodyY * frame.width + bodyX] != 0;
++        };
++        std::vector<unsigned char> pixels = piece.pixels;
++        int seed = destructPick(100000);
++        for (int y = 0; y < piece.height; y++) {
++            for (int x = 0; x < piece.width; x++) {
++                unsigned char& color = pixels[(size_t)y * piece.width + x];
++                if (color == 0) {
++                    continue;
++                }
++                // Bloody where it is torn, with some splashes.
++                float wet = flesh ? destructNoise((float)x, (float)y, 4.0f, seed) : 0.0f;
++                bool bloody = wet > 0.84f;
++                for (int depth = 1; depth <= (area > 2000 ? 2 : 1) && flesh && !bloody; depth++) {
++                    bloody = wet > 0.25f + 0.25f * depth && (torn(x - depth, y) || torn(x + depth, y) || torn(x, y - depth) || torn(x, y + depth));
++                }
++                if (bloody) {
++                    color = destructNukeBlood();
++                }
++            }
++        }
++        piece.pixels = std::move(pixels);
++    }
++
++    auto fly = [&](Particle* particle, float slow, float fast) {
++        float speed = destructBetween(slow, fast);
++        float aside = destructBetween(-0.5f, 0.5f);
++        particle->x = left + destructBetween(0.25f, 0.75f) * frame.width;
++        particle->z = std::max(3.0f, top - destructBetween(0.1f, 0.8f) * frame.height);
++        particle->vx = (east - south * aside) * speed;
++        particle->vy = (south + east * aside) * speed * 0.5f;
++        particle->vz = destructBetween(0.1f, 0.8f) * speed;
++    };
++
++    if (flesh) {
++        int drops = std::clamp(area / 24, 24, 70) / (settings.preferences.violence_level >= VIOLENCE_LEVEL_MAXIMUM_BLOOD ? 1 : 2);
++        for (int index = 0; index < drops; index++) {
++            Particle drop = destructNewParticle(PARTICLE_SLAB, body.tile, elevation);
++            bool splash = index % 4 == 0;
++            drop.width = splash ? 5 + destructPick(5) : 2 + destructPick(2);
++            drop.height = splash ? 3 + destructPick(4) : 2;
++            drop.pixels.assign((size_t)drop.width * drop.height, 0);
++            unsigned char shade = destructNukeBlood();
++            for (int pixel = 0; pixel < drop.width * drop.height; pixel++) {
++                // Round.
++                float across = (pixel % drop.width + 0.5f) / drop.width * 2.0f - 1.0f;
++                float down = (pixel / drop.width + 0.5f) / drop.height * 2.0f - 1.0f;
++                if (!splash || across * across + down * down < destructBetween(0.6f, 1.2f)) {
++                    drop.pixels[pixel] = shade;
++                }
++            }
++            fly(&drop, 120.0f, 640.0f);
++            drop.hold = destructBetween(0.0f, kNukeBodyCross);
++            drop.dull = true;
++            drop.angle = destructBetween(0.0f, 6.2831853f);
++            drop.turn = destructBetween(-7.0f, 7.0f);
++            drop.keep = splash || destructPick(4) == 0;
++            destructAddParticle(std::move(drop));
++        }
++        destructNukeStain(body.tile, east, south, area);
++    } else if (body.kind != NUKE_BODY_PLANT) {
++        for (int index = 0; index < 4; index++) {
++            size_t before = gParticles.size();
++            destructSmoke(body.tile, elevation, 0.0f, 0.0f, 0.0f, destructNearest(34, 30, 28), 0.7f, destructBetween(0.14f, 0.3f), 0.0f, destructBetween(0.5f, 1.0f));
++            if (gParticles.size() > before) {
++                fly(&(gParticles.back()), 60.0f, 220.0f);
++            }
++        }
++        if (body.kind == NUKE_BODY_METAL) {
++            for (int index = 0; index < 18; index++) {
++                Particle spark = destructNewParticle(PARTICLE_SPARK, body.tile, elevation);
++                fly(&spark, 120.0f, 460.0f);
++                spark.variant = destructPick(5);
++                spark.life = destructBetween(0.3f, 0.9f);
++                destructAddParticle(std::move(spark));
++            }
++        }
++    }
++
++    if (!stays) {
++        // What is left on the burnt ground.
++        unsigned char colors[8];
++        destructFrameColors(frame, colors);
++        for (int index = 0; index < 8; index++) {
++            colors[index] = flesh && index % 4 == 1 ? destructNukeBlood() : destructShade(colors[index], ash ? 36 : (flesh ? 46 : 80));
++        }
++        destructPile(frame, body.tile, elevation, colors, body.kind == NUKE_BODY_METAL ? DESTRUCT_METAL : DESTRUCT_CLOTH);
 +    }
 +}
 +
@@ -5309,7 +5663,7 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +    if (distance < kNukeCleared) {
 +        if (shown && destructObjectFrame(object, &frame)) {
 +            float length = std::max(distance, 1.0f);
-+            destructNukeTear(frame, object, (frame.left + frame.width / 2 - centerX) / length, 0.0f, 1.3f, 16);
++            destructNukeTear(frame, object->tile, object->elevation, (frame.left + frame.width / 2 - centerX) / length, 0.0f, 1.3f, 16);
 +        }
 +        destructNukeRemove(object);
 +        return;
@@ -5341,7 +5695,7 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +        }
 +    }
 +    if (shown) {
-+        destructNukeTear(removed, object, east, south, last ? 0.75f : 1.15f - 0.35f * std::min(1.0f, distance / 1900.0f), last ? 13 : (wall ? 20 + destructPick(18) : 18));
++        destructNukeTear(removed, object->tile, object->elevation, east, south, last ? 0.75f : 1.15f - 0.35f * std::min(1.0f, distance / 1900.0f), last ? 13 : (wall ? 20 + destructPick(18) : 18));
 +    }
 +    if (ruin && !last) {
 +        return;
@@ -5361,12 +5715,6 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +    if (!ruin) {
 +        destructNukeRemove(object);
 +    }
-+}
-+
-+// Whether the player sees the map the bomb is on.
-+static bool destructNukeSeen()
-+{
-+    return !gNuke.behind && gNuke.elevation == gElevation;
 +}
 +
 +// Takes the roofs from `from` to `to` ground pixels away, up to a ragged line.
@@ -5404,13 +5752,10 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +                const unsigned char* pixels = artGetFrameData(roofArt, 0, 0);
 +                piece.pixels.assign(pixels, pixels + (size_t)piece.width * piece.height);
 +                artUnlock(roofHandle);
-+                Object under;
-+                memset(&under, 0, sizeof(under));
-+                under.tile = tileFromScreenXY(piece.groundX, piece.groundY, elevation);
-+                under.elevation = elevation;
++                int under = tileFromScreenXY(piece.groundX, piece.groundY, elevation);
 +                float length = std::max(distance, 1.0f);
-+                if (under.tile != -1 && distance < kNukeRoofs) {
-+                    destructNukeTear(piece, &under, (piece.groundX - centerX) / length, (piece.groundY - centerY) * 2.0f / length, 1.25f, 22 + destructPick(26));
++                if (under != -1 && distance < kNukeRoofs) {
++                    destructNukeTear(piece, under, elevation, (piece.groundX - centerX) / length, (piece.groundY - centerY) * 2.0f / length, 1.25f, 22 + destructPick(26));
 +                }
 +            }
 +        }
@@ -5478,6 +5823,25 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +    }
 +}
 +
++// Clears the ground of the marks the wave gets to, before it leaves its own.
++static void destructNukeWipe(float to)
++{
++    int centerX;
++    int centerY;
++    if (destructMapBlocked() || to <= gNuke.wiped || !destructTileCenter(gNuke.tile, gNuke.elevation, &centerX, &centerY)) {
++        return;
++    }
++    float from = gNuke.wiped;
++    gNuke.wiped = to;
++    if (std::vector<Decal>* decals = destructCurrentDecals()) {
++        decals->erase(std::remove_if(decals->begin(), decals->end(), [&](const Decal& decal) {
++            float distance = destructNukeDistance(decal.tile, gNuke.elevation, centerX, centerY);
++            return decal.elevation == gNuke.elevation && distance > from && distance <= std::min(to, kNukeBare);
++        }),
++            decals->end());
++    }
++}
++
 +// The wave gets to the player, up to `to` ground pixels away.
 +static void destructNukeReachPlayer(float to)
 +{
@@ -5496,6 +5860,11 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +    }
 +    gNuke.playerHit = true;
 +    gameUiDisable(1);
++    NukeBody body;
++    if (destructNukeFindBody(gDude, &body)) {
++        destructNukeWipe(to);
++        destructNukeTearBody(body);
++    }
 +    reg_anim_clear(gDude);
 +    if (distance <= kNukeBare) {
 +        objectHide(gDude, nullptr);
@@ -5521,6 +5890,7 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +        return;
 +    }
 +    destructPrepareColors();
++    destructNukeWipe(to);
 +
 +    // One creature at a time, looked for anew: the scripts that run when one
 +    // dies may take others off the map.
@@ -5540,12 +5910,21 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +        }
 +        // On a map where nothing breaks, bodies stay near ground zero too.
 +        bool charred = destructMapBlocked() || destructNukeDistance(found->tile, elevation, centerX, centerY) > kNukeBare;
++        NukeBody body;
++        bool torn = destructNukeFindBody(found, &body);
 +        destructNukeKill(found);
 +        bool there = destructIsThere(found, elevation);
 +        if (there && !critterIsDead(found)) {
 +            failed.push_back(found);
-+        } else if (there && charred) {
++            continue;
++        }
++        if (torn) {
++            destructNukeTearBody(body);
++        }
++        if (there && charred) {
 +            destructNukeChar(found);
++        } else if (there && !destructNukeKeeps(found)) {
++            destructNukeRemove(found);
 +        }
 +    }
 +
@@ -5553,18 +5932,6 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +        return;
 +    }
 +
-+    auto swept = [&](int tile, int level) {
-+        float distance = destructNukeDistance(tile, elevation, centerX, centerY);
-+        return level == elevation && distance > from && distance <= std::min(to, kNukeBare);
-+    };
-+    if (std::vector<Decal>* decals = destructCurrentDecals()) {
-+        decals->erase(std::remove_if(decals->begin(), decals->end(), [&](const Decal& decal) {
-+            return swept(decal.tile, decal.elevation);
-+        }),
-+            decals->end());
-+    }
-+
-+    Rect view = { -80, -120, gDestructWidth + 80, gDestructHeight + 120 };
 +    std::vector<std::pair<Object*, float>> objects;
 +    for (Object* object = objectFindFirstAtElevation(elevation); object != nullptr; object = objectFindNextAtElevation()) {
 +        if (destructNukeSpares(object) || (object->flags & OBJECT_HIDDEN) != 0 || destructNukeKeeps(object)) {
@@ -5583,16 +5950,18 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +        if ((type == OBJ_TYPE_WALL && !gDestructConfig.walls) || (type != OBJ_TYPE_WALL && type != OBJ_TYPE_CRITTER && !gDestructConfig.scenery)) {
 +            continue;
 +        }
-+        int x;
-+        int y;
-+        bool shown = destructNukeSeen() && (object->flags & OBJECT_FLAT) == 0 && destructTileCenter(object->tile, elevation, &x, &y)
-+            && x > view.left && x < view.right && y > view.top && y < view.bottom;
 +        if (type == OBJ_TYPE_CRITTER) {
++            // Those who were dead before.
 +            if (distance <= kNukeBare) {
++                NukeBody body;
++                if (destructNukeFindBody(object, &body)) {
++                    destructNukeTearBody(body);
++                }
 +                destructNukeRemove(object);
 +            }
 +            continue;
 +        }
++        bool shown = (object->flags & OBJECT_FLAT) == 0 && destructNukeInView(object->tile);
 +        // Both at once when the wave jumps ahead.
 +        bool last = distance <= to - kNukeSecond;
 +        if (last || distance > from) {
@@ -5789,6 +6158,7 @@ index 0000000000000000000000000000000000000000..9001d898a6684e7452d5d96a66bdc13b
 +    gNuke.playerHit = playerHit;
 +    gNuke.experience = 0;
 +    gNuke.sounding = false;
++    gNuke.wiped = -1.0f;
 +    gNuke.firesPlaced = false;
 +    destructNukeLook();
 +    if (!destructMapBlocked()) {

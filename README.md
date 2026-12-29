@@ -1,6 +1,6 @@
 # Wrecked Fallout 2
 
-![A nuclear bomb levels New Reno](docs/10-nuclear-bomb-levels-new-reno.gif)
+![A nuclear bomb levels Vault City](docs/12-nuclear-bomb-levels-vault-city.gif)
 
 Wrecked Fallout 2 is a Fallout 2 mod where explosions break things. It is a modified version of [Fallout 2 Community Edition](https://github.com/alexbatalov/fallout2-ce) (fallout2-ce) for Windows; the last version for macOS is 1.0.3. You need your own copy of the game; this repository has no game files.
 
